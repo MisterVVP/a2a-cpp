@@ -40,6 +40,9 @@ struct AsyncDispatcherOptions final {
   // dispatch completion. It always runs on Asio workers, never a reactor.
   TaskStore* task_store = nullptr;
   std::vector<std::string> required_extensions;
+  // All application methods and stop callbacks suspend or return promptly, including storage access.
+  // Allows AsyncRuntime to host HTTP sockets on a dispatcher worker when the pipeline has no hooks.
+  bool nonblocking_application = false;
 };
 
 // Coroutine execution pipeline; the completion sink below is a transport boundary.
@@ -83,7 +86,8 @@ class AsyncDispatcher final : private core::NonCopyableOrMovable {
   friend class a2a::server::AsyncGrpcServerTransport;
   friend struct a2a::server::http_runtime::NativeHttpWorkQueue;
   void EnableWorkerLanes(std::vector<boost::asio::any_io_executor> workers);
-  [[nodiscard]] std::pair<boost::asio::any_io_executor, std::optional<std::size_t>> NativeHttpLane() const;
+  [[nodiscard]] std::pair<boost::asio::any_io_executor, std::optional<std::size_t>> NativeHttpLane(
+      bool for_socket = false) const;
 
   [[nodiscard]] core::Result<std::shared_ptr<RequestExecution>> DispatchImpl(
       DispatchRequest request, RequestContext metadata, TransportCompletion completion,

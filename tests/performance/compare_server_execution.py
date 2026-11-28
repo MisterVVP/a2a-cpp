@@ -158,7 +158,9 @@ def schedule(args):
                 continue
             for variant in variants:
                 mode = variant[1]
-                if mode in RAW_FIXTURE_MODES and transport != "http_json":
+                if mode == "listener" and transport != "http_json":
+                    continue
+                if mode == "immediate" and transport == "grpc":
                     continue
                 if mode in FIXTURE_MODES and (scenario != GET_TASK or delay):
                     continue

@@ -20,11 +20,14 @@
 #include <utility>
 #include <vector>
 
+#include "../../src/server/transport/event_http_native_handler.h"
 #include "a2a/core/extensions.h"
 #include "a2a/core/protocol_codes.h"
 #include "a2a/server/engine/async_runtime.h"
+#include "a2a/server/engine/blocking_executor_adapter.h"
 #include "a2a/server/tasks/in_memory_task_store.h"
 #include "support/coroutine_reply.h"
+#include "support/rest_server_test_utils.h"
 
 namespace {
 using namespace a2a::server;
@@ -610,6 +613,38 @@ TEST(AsyncDispatcherTest, SecuritySeesFullHistoryAndAuthenticatedPrincipalBefore
   EXPECT_EQ(executor->last_metadata.principal, kPrincipal);
   EXPECT_EQ(interceptor->after_principal, kPrincipal);
   EXPECT_EQ(std::get<lf::a2a::v1::Task>(result.value().payload()).history_size(), kHistoryLimit);
+}
+
+bool HasSocketLane(AsyncDispatcherOptions options) {
+  AsyncRuntime runtime(std::make_shared<FakeExecutor>(), std::move(options));
+  return http_runtime::NativeHttpWorkQueue::SelectSocketLane(*runtime.dispatcher(), {}).second.has_value();
+}
+
+TEST(AsyncHttpPlacement, StorePolicyAndProviderEachRequireDedicatedSocketWorkers) {
+  AsyncDispatcherOptions options;
+  options.nonblocking_application = true;
+  EXPECT_TRUE(HasSocketLane(options));
+  InMemoryTaskStore store;
+  options.task_store = &store;
+  EXPECT_FALSE(HasSocketLane(options));
+  options.task_store = nullptr;
+  options.security_policy = std::make_shared<AllowPolicy>();
+  EXPECT_FALSE(HasSocketLane(options));
+  options.security_policy.reset();
+  options.agent_card_provider = std::make_shared<a2a::core::StaticAgentCardProvider>(lf::a2a::v1::AgentCard{});
+  EXPECT_FALSE(HasSocketLane(options));
+}
+
+TEST(AsyncHttpPlacement, BoundedAdapterIsEligibleWithoutOptInAndLargeCardsStayOffSocketWorkers) {
+  InMemoryTaskStore store;
+  auto adapter =
+      std::make_shared<BlockingExecutorAdapter>(std::make_shared<a2a::tests::support::StoreExecutor>(&store));
+  AsyncRuntime runtime(adapter);
+  auto dispatcher = runtime.dispatcher();
+  lf::a2a::v1::AgentCard card;
+  EXPECT_TRUE(http_runtime::NativeHttpWorkQueue::SelectSocketLane(*dispatcher, card).second.has_value());
+  card.set_description(std::string(http_runtime::kInlineRequestBytes, 'x'));
+  EXPECT_FALSE(http_runtime::NativeHttpWorkQueue::SelectSocketLane(*dispatcher, card).second.has_value());
 }
 
 class BatchExecutor final : public FakeExecutor {

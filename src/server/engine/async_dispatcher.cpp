@@ -21,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include "a2a/server/engine/blocking_executor_adapter.h"
 #include "a2a/server/required_extensions_validator.h"
 #include "server/engine/dispatch_pipeline.h"
 
@@ -394,6 +395,10 @@ struct AsyncDispatcher::State final {
   State(std::shared_ptr<CoroutineAgentExecutor> application, boost::asio::any_io_executor scheduler,
         AsyncDispatcherOptions options)
       : executor(std::move(application)),
+        can_host_socket(
+            options.security_policy == nullptr && options.interceptors.empty() &&
+            options.agent_card_provider == nullptr && options.task_store == nullptr &&
+            (options.nonblocking_application || dynamic_cast<BlockingExecutorAdapter*>(executor.get()) != nullptr)),
         capacity(options.max_in_flight),
         max_pending(options.max_pending),
         pipeline(std::make_shared<const DispatchPipeline>(DispatchPipeline{
@@ -466,6 +471,7 @@ struct AsyncDispatcher::State final {
   const std::shared_ptr<CoroutineAgentExecutor> executor;
   std::deque<Lane> lanes;
   std::atomic_size_t next_lane = 0;
+  const bool can_host_socket;
   const std::size_t capacity;
   const std::size_t max_pending;
   const std::shared_ptr<AdmissionCounts> admission = std::make_shared<AdmissionCounts>();
@@ -500,8 +506,9 @@ void AsyncDispatcher::EnableWorkerLanes(std::vector<boost::asio::any_io_executor
   state_->worker_affine = true;
 }
 
-std::pair<boost::asio::any_io_executor, std::optional<std::size_t>> AsyncDispatcher::NativeHttpLane() const {
-  if (!state_->worker_affine) {
+std::pair<boost::asio::any_io_executor, std::optional<std::size_t>> AsyncDispatcher::NativeHttpLane(
+    bool for_socket) const {
+  if (!state_->worker_affine || (for_socket && !state_->can_host_socket)) {
     return {};
   }
   const auto index = state_->next_lane.fetch_add(1, std::memory_order_relaxed) % state_->lanes.size();

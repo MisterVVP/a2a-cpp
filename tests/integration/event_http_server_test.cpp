@@ -12,6 +12,7 @@
 #include <future>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stop_token>
 #include <string>
@@ -373,6 +374,120 @@ std::string Post(std::string_view path, std::string_view body) {
   return bytes;
 }
 
+engine::AsyncDispatcherOptions NonblockingApplication() {
+  engine::AsyncDispatcherOptions options;
+  options.nonblocking_application = true;
+  return options;
+}
+
+class WorkerRecordingBackend final : public engine::CoroutineAgentExecutor {
+ public:
+  asio::awaitable<core::Result<lf::a2a::v1::Task>> GetTask(lf::a2a::v1::GetTaskRequest request,
+                                                           engine::RequestExecutionContext /*context*/) override {
+    const std::lock_guard lock(mutex_);
+    workers.push_back(std::this_thread::get_id());
+    lf::a2a::v1::Task task;
+    task.set_id(request.id());
+    co_return task;
+  }
+
+  std::vector<std::thread::id> workers;
+
+ private:
+  std::mutex mutex_;
+};
+
+void ExpectConnectionPlacement(engine::AsyncDispatcherOptions options, bool same_worker) {
+  const auto backend = std::make_shared<WorkerRecordingBackend>();
+  engine::AsyncRuntime runtime(backend, std::move(options), {.threads = kTwoNetworkWorkers});
+  EventHttpServer server(runtime.dispatcher(), {}, {}, {.network_workers = kOneNetworkWorker});
+  ASSERT_TRUE(server.Start().ok());
+  asio::io_context io;
+  for (const auto& request : {std::string(kRestTask), Post(kRpcPath, kRpcBody)}) {
+    auto socket = Connect(io, server);
+    asio::write(socket, asio::buffer(request));
+    EXPECT_TRUE(ReadToEnd(socket).starts_with(kStatus));
+  }
+  server.Shutdown();
+  server.Join();
+  runtime.Join();
+  ASSERT_EQ(backend->workers.size(), kConcurrentNativeRequests);
+  EXPECT_EQ(backend->workers.front() == backend->workers.back(), same_worker);
+}
+
+TEST(EventHttpServer, CompactRestAndRpcCallsShareTheExplicitlyNonblockingSocketWorker) {
+  ExpectConnectionPlacement(NonblockingApplication(), true);
+}
+
+TEST(EventHttpServer, UnknownApplicationRetainsIndependentDispatcherWorkers) { ExpectConnectionPlacement({}, false); }
+
+TEST(EventHttpServer, InterceptorRetainsIndependentDispatcherWorkersForNonblockingApplication) {
+  auto options = NonblockingApplication();
+  options.interceptors.push_back(std::make_shared<ServerInterceptor>());
+  ExpectConnectionPlacement(std::move(options), false);
+}
+
+class GatedInterceptor final : public ServerInterceptor {
+ public:
+  core::Result<void> BeforeDispatch(const DispatchRequest& /*request*/, RequestContext& /*context*/) override {
+    entered.set_value();
+    (void)release.get_future().wait_for(kTimeout);
+    return {};
+  }
+  std::promise<void> entered;
+  std::promise<void> release;
+};
+
+TEST(EventHttpServer, BlockedInterceptorLeavesSocketAdmissionResponsive) {
+  const auto gate = std::make_shared<GatedInterceptor>();
+  auto options = NonblockingApplication();
+  options.interceptors.push_back(gate);
+  engine::AsyncRuntime runtime(std::make_shared<NativeBackend>(), std::move(options), {.threads = kOneNetworkWorker});
+  EventHttpServer server(runtime.dispatcher(), {}, {},
+                         {.max_pending_requests = 1, .network_workers = kOneNetworkWorker});
+  ASSERT_TRUE(server.Start().ok());
+  asio::io_context io;
+  auto pending = Connect(io, server);
+  asio::write(pending, asio::buffer(kRestTask));
+  ASSERT_EQ(gate->entered.get_future().wait_for(kTimeout), std::future_status::ready);
+  auto overloaded = Connect(io, server);
+  asio::write(overloaded, asio::buffer(kRestTask));
+  EXPECT_NE(ReadToEnd(overloaded).find(kOverload), std::string::npos);
+  gate->release.set_value();
+  EXPECT_TRUE(ReadToEnd(pending).starts_with(kStatus));
+}
+
+http_runtime::NativeHttpHandler CheckPreparationWorker(asio::thread_pool::executor_type executor) {
+  return [executor](HttpServerRequest request, engine::RequestExecutionContext /*context*/,
+                    http_runtime::NativeHttpCompletion done, const http_runtime::NativeHttpStreamFactory& /*stream*/,
+                    const http_runtime::NativeHttpWorkQueue& work) {
+    const bool compact = request.body.empty();
+    EXPECT_EQ(executor.running_in_this_thread(), compact);
+    EXPECT_EQ(work.executor.running_in_this_thread(), !compact);
+    EXPECT_EQ(work.lane.has_value(), compact);
+    done(Respond(request));
+  };
+}
+
+TEST(EventHttpServer, LargeRequestsLeaveSharedSocketWorkerForPreparation) {
+  asio::thread_pool pool(kOneNetworkWorker);
+  const auto executor = pool.get_executor();
+  http_runtime::EventHttpListener listener({}, CheckPreparationWorker(executor), {.network_workers = kOneNetworkWorker},
+                                           {}, {executor, 0});
+  ASSERT_TRUE(listener.Start().ok());
+  asio::io_context io;
+  const std::string body(http_runtime::kInlineRequestBytes, 'x');
+  for (const auto& request : {std::string(kCloseRequest), Post(kRpcPath, body)}) {
+    Tcp::socket socket(io);
+    socket.connect(Tcp::endpoint(asio::ip::address_v4::loopback(), listener.port()));
+    asio::write(socket, asio::buffer(request));
+    EXPECT_TRUE(ReadToEnd(socket).starts_with(kStatus));
+  }
+  listener.Shutdown();
+  listener.Join();
+  pool.join();
+}
+
 TEST(EventHttpServer, NativeDispatcherReusesRestAndJsonRpcValidationAndSseEncoding) {
   engine::AsyncRuntime runtime(std::make_shared<NativeBackend>());
   EventHttpServer server(runtime.dispatcher(), {}, {});
@@ -595,7 +710,7 @@ TEST(EventHttpServer, NativeDiscoveryCompletesWithoutDispatchAdmission) {
 }
 
 std::string PipelineNativeSubscription(std::string_view subscription, EventHttpServerOptions options = {}) {
-  engine::AsyncRuntime runtime(std::make_shared<NativeBackend>());
+  engine::AsyncRuntime runtime(std::make_shared<NativeBackend>(), NonblockingApplication());
   options.max_pending_requests = 1;
   options.idle_timeout = kTimeout;
   EventHttpServer server(runtime.dispatcher(), {}, {}, options);
@@ -832,7 +947,7 @@ TEST(EventHttpServer, NativePendingLimitAppliesAcrossConnections) {
   constexpr std::size_t kPendingLimit = 1;
   constexpr std::size_t kIdlePeers = 4;
   const auto backend = std::make_shared<LiveBackend>();
-  engine::AsyncRuntime runtime(backend);
+  engine::AsyncRuntime runtime(backend, NonblockingApplication());
   EventHttpServer server(runtime.dispatcher(), {}, {},
                          {.max_pending_requests = kPendingLimit, .idle_timeout = kTimeout});
   ASSERT_TRUE(server.Start().ok());
@@ -854,6 +969,24 @@ TEST(EventHttpServer, NativePendingLimitAppliesAcrossConnections) {
   server.Join();
   runtime.Join();
   EXPECT_EQ(backend->completed.load(), kPendingLimit);
+}
+
+TEST(EventHttpServer, SuspendedStreamLeavesItsSocketWorkerAvailableForAnotherConnection) {
+  engine::AsyncRuntime runtime(std::make_shared<NativeBackend>(), NonblockingApplication(),
+                               {.threads = kOneNetworkWorker});
+  EventHttpServer server(runtime.dispatcher(), {}, {}, {.network_workers = kOneNetworkWorker});
+  ASSERT_TRUE(server.Start().ok());
+  asio::io_context io;
+  auto stream = Connect(io, server);
+  asio::write(stream, asio::buffer(kIdleSubscription));
+  std::string event;
+  asio::read_until(stream, asio::dynamic_buffer(event), kEventEnd);
+  auto unary = Connect(io, server);
+  asio::write(unary, asio::buffer(kRestTask));
+  EXPECT_NE(ReadToEnd(unary).find(kNativeId), std::string::npos);
+  server.Shutdown();
+  server.Join();
+  runtime.Join();
 }
 
 TEST(EventHttpServer, LiveStreamsResumeOnTheirWorkerAndShutdownCleansEachSessionOnce) {
@@ -1489,7 +1622,7 @@ TEST(EventHttpServer, NativeCleanupBeforeFirstEventMayOutliveListener) {
 TEST(EventHttpServer, NativeUnaryCleanupMayOutliveListener) {
   const auto backend = std::make_shared<DelayedBackend>();
   auto started = backend->started.get_future();
-  engine::AsyncRuntime runtime(backend);
+  engine::AsyncRuntime runtime(backend, NonblockingApplication());
   asio::io_context io;
   {
     EventHttpServer server(runtime.dispatcher(), {}, {});

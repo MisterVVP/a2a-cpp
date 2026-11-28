@@ -2,11 +2,13 @@
 
 #pragma once
 
+#include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/io_context.hpp>
 #include <cstddef>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <utility>
 
 #include "a2a/server/event_http_dispatcher.h"
 #include "a2a/server/prepared_dispatch.h"
@@ -29,7 +31,12 @@ class NativeHttpStream : public HttpEventStream {
 
 using NativeHttpCompletion = std::function<void(core::Result<HttpServerResponse>)>;
 using NativeHttpStreamFactory = std::function<std::shared_ptr<NativeHttpStream>()>;
+inline constexpr std::size_t kInlineRequestBytes = 4096;
+
+using NativeLane = std::pair<boost::asio::any_io_executor, std::optional<std::size_t>>;
 struct NativeHttpWorkQueue final {
+  [[nodiscard]] static NativeLane SelectSocketLane(const engine::AsyncDispatcher& dispatcher,
+                                                   const lf::a2a::v1::AgentCard& card);
   boost::asio::io_context::executor_type executor;
   std::optional<std::size_t> lane = {};
   [[nodiscard]] core::Result<std::shared_ptr<engine::RequestExecution>> Dispatch(

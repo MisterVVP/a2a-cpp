@@ -644,6 +644,11 @@ class DirectStream final : public engine::AsyncServerStreamSession {
 
 }  // namespace
 
+NativeLane NativeHttpWorkQueue::SelectSocketLane(const engine::AsyncDispatcher& dispatcher,
+                                                 const lf::a2a::v1::AgentCard& card) {
+  return card.ByteSizeLong() <= kInlineRequestBytes ? dispatcher.NativeHttpLane(true) : NativeLane{};
+}
+
 core::Result<std::shared_ptr<engine::RequestExecution>> NativeHttpWorkQueue::Dispatch(
     engine::AsyncDispatcher& dispatcher, PreparedDispatch<HttpServerResponse>& plan,
     engine::AsyncDispatcher::TransportCompletion complete, std::shared_ptr<engine::AsyncServerStreamSession> stream,

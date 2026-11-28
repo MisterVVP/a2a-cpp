@@ -12,6 +12,7 @@
 #include <boost/asio/bind_immediate_executor.hpp>
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/co_spawn.hpp>
+#include <boost/asio/dispatch.hpp>
 #include <boost/asio/error.hpp>
 #include <boost/asio/executor_work_guard.hpp>
 #include <boost/asio/io_context.hpp>
@@ -92,8 +93,13 @@ bool FitsOutput(const HttpServerResponse& response, std::size_t limit, bool stre
 class Connection;
 
 struct NetworkLoop final {
+  explicit NetworkLoop(http_runtime::NativeLane lane = {})
+      : executor(static_cast<bool>(lane.first) ? std::move(lane.first) : asio::any_io_executor(context.get_executor())),
+        dispatcher_lane(lane.second) {}
   asio::io_context context{kNetworkConcurrency};
   asio::executor_work_guard<asio::io_context::executor_type> work{context.get_executor()};
+  const asio::any_io_executor executor;
+  const std::optional<std::size_t> dispatcher_lane;
   std::unordered_set<std::shared_ptr<Connection>> connections;
   std::size_t pending = 0;
   bool stopping = false;
@@ -101,11 +107,12 @@ struct NetworkLoop final {
 
 struct Runtime final {
   Runtime(EventHttpServer::AsyncHandler callback, EventHttpServerOptions settings,
-          http_runtime::SelectNativeLane select_lane, bool native_binding)
+          http_runtime::SelectNativeLane select_lane, bool native_binding, http_runtime::NativeLane socket_lane)
       : handler(std::move(callback)),
         options(std::move(settings)),
         select_lane(std::move(select_lane)),
-        secondary(UseSecondLoop(options, native_binding) ? std::make_unique<NetworkLoop>() : nullptr),
+        network(std::move(socket_lane)),
+        secondary(MakeSecondLoop(native_binding)),
         acceptor(network.context),
         drains(NetworkWorkers()) {}
 
@@ -116,7 +123,25 @@ struct Runtime final {
     return native_binding && std::thread::hardware_concurrency() >= options.network_auto_min_cpus;
   }
 
+  std::unique_ptr<NetworkLoop> MakeSecondLoop(bool native_binding) const {
+    if (!UseSecondLoop(options, native_binding)) {
+      return {};
+    }
+    auto lane = network.dispatcher_lane && select_lane ? select_lane() : http_runtime::NativeLane{};
+    if (lane.second == network.dispatcher_lane) {
+      lane = {};
+    }
+    return std::make_unique<NetworkLoop>(std::move(lane));
+  }
+
   [[nodiscard]] std::size_t NetworkWorkers() const noexcept { return 1U + (secondary ? 1U : 0U); }
+
+  [[nodiscard]] http_runtime::NativeLane ConnectionLane(const NetworkLoop& loop) const {
+    if (loop.dispatcher_lane && active_connections.load(std::memory_order_relaxed) <= 1) {
+      return {loop.executor, loop.dispatcher_lane};
+    }
+    return select_lane ? select_lane() : http_runtime::NativeLane{};
+  }
 
   bool ReserveRequest() noexcept {
     auto count = pending.load(std::memory_order_relaxed);
@@ -194,11 +219,11 @@ class Connection final : public std::enable_shared_from_this<Connection> {
  public:
   Connection(std::shared_ptr<Runtime> runtime, NetworkLoop& loop, Tcp::socket socket)
       : runtime_(std::move(runtime)),
-        native_lane_(runtime_->select_lane ? runtime_->select_lane() : http_runtime::NativeLane{}),
+        native_lane_(runtime_->ConnectionLane(loop)),
         loop_(loop),
         socket_(std::move(socket)),
-        idle_(loop_.context),
-        heartbeat_(loop_.context),
+        idle_(loop_.executor),
+        heartbeat_(loop_.executor),
         codec_(runtime_->options.codec),
         max_output_bytes_(runtime_->options.max_output_bytes) {}
 
@@ -288,8 +313,8 @@ class Connection final : public std::enable_shared_from_this<Connection> {
               }
             });
           }
-          asio::post(self->loop_.context, [self, bytes = std::move(bytes), gate = std::move(gate),
-                                           finish = std::move(finish), id, starts_stream]() mutable {
+          asio::post(self->loop_.executor, [self, bytes = std::move(bytes), gate = std::move(gate),
+                                            finish = std::move(finish), id, starts_stream]() mutable {
             if (starts_stream && !self->closed_) {
               self->ActivateStream(gate);
             }
@@ -302,7 +327,7 @@ class Connection final : public std::enable_shared_from_this<Connection> {
   void CancelWrite(std::size_t id, const std::shared_ptr<StreamGate>& gate) {
     std::lock_guard lock(write_mutex_);
     if (!closed_) {
-      asio::post(loop_.context, [self = shared_from_this(), id, gate] {
+      asio::post(loop_.executor, [self = shared_from_this(), id, gate] {
         if (gate && gate != self->active_stream_) {
           return;
         }
@@ -361,7 +386,7 @@ class Connection final : public std::enable_shared_from_this<Connection> {
       }
     };
     asio::async_write(socket_, asio::buffer(active_output_.bytes),
-                      asio::bind_immediate_executor(loop_.context.get_executor(), std::move(finished)));
+                      asio::bind_immediate_executor(loop_.executor, std::move(finished)));
   }
 
   void FailQueued() {
@@ -478,7 +503,7 @@ class Connection final : public std::enable_shared_from_this<Connection> {
     ++loop_.pending;
     execution_ = std::make_shared<engine::RequestExecution>();
     if (auto native_handler = runtime_->native_handler) {
-      StartNative(std::move(parsed.value()), std::move(native_handler));
+      StartNative(std::move(parsed.value()), std::move(native_handler), consumed);
       return;
     }
     auto self = shared_from_this();
@@ -489,19 +514,27 @@ class Connection final : public std::enable_shared_from_this<Connection> {
                    });
   }
 
-  void StartNative(HttpServerRequest&& request, std::shared_ptr<const http_runtime::NativeHttpHandler> native_handler) {
-    const bool borrowed = static_cast<bool>(native_lane_.first);
-    auto invoke = [self = shared_from_this(), execution = execution_, handler = std::move(native_handler),
-                   request = std::move(request), borrowed]() mutable {
+  void StartNative(HttpServerRequest&& request, std::shared_ptr<const http_runtime::NativeHttpHandler> handler,
+                   std::size_t wire_bytes) {
+    const bool on_socket_worker = loop_.dispatcher_lane && loop_.dispatcher_lane == native_lane_.second;
+    const bool offload_preparation =
+        runtime_->network.dispatcher_lane && wire_bytes > http_runtime::kInlineRequestBytes;
+    if (on_socket_worker && !offload_preparation) {
+      RunNative(shared_from_this(), *handler, std::move(request), execution_, native_lane_.second);
+      return;
+    }
+    const auto lane = offload_preparation ? http_runtime::NativeLane{} : native_lane_;
+    auto invoke = [self = shared_from_this(), execution = execution_, handler = std::move(handler),
+                   request = std::move(request), index = lane.second]() mutable {
       const auto callback = std::move(handler);
-      RunNative(self, *callback, std::move(request), execution, borrowed);
+      RunNative(self, *callback, std::move(request), execution, index);
     };
-    if (!borrowed) {
+    if (!lane.first) {
       asio::post(runtime_->application, std::move(invoke));
       return;
     }
     runtime_->drains.fetch_add(1, std::memory_order_relaxed);
-    asio::post(native_lane_.first, [runtime = runtime_, invoke = std::move(invoke)]() mutable {
+    asio::post(lane.first, [runtime = runtime_, invoke = std::move(invoke)]() mutable {
       invoke();
       ReleaseRuntime(runtime);
     });
@@ -509,9 +542,9 @@ class Connection final : public std::enable_shared_from_this<Connection> {
 
   static void RunNative(const std::shared_ptr<Connection>& self, const http_runtime::NativeHttpHandler& handler,
                         HttpServerRequest&& request, const std::shared_ptr<engine::RequestExecution>& execution,
-                        bool borrowed) {
+                        std::optional<std::size_t> lane) {
     if (self->runtime_->stopping.load() || execution->Context().StopToken().stop_requested()) {
-      if (!borrowed) {
+      if (!lane && self->runtime_->application.get_executor().running_in_this_thread()) {
         (void)execution->Cancel(engine::RequestCancellationReason::kServerShutdown);
       }
       self->PostTerminalResponse(execution, {}, {});
@@ -530,7 +563,7 @@ class Connection final : public std::enable_shared_from_this<Connection> {
       handler(
           std::move(request), execution->Context(), std::move(complete),
           [self, execution, reusable] { return std::make_shared<NativeConnectionStream>(self, execution, reusable); },
-          {.executor = self->runtime_->application.get_executor(), .lane = self->native_lane_.second});
+          {.executor = self->runtime_->application.get_executor(), .lane = lane});
     } catch (...) {
       self->PostTerminalResponse(execution, std::current_exception(), {});
     }
@@ -547,7 +580,7 @@ class Connection final : public std::enable_shared_from_this<Connection> {
     if (exception) {
       (void)execution->Cancel();
     }
-    asio::post(loop_.context, [self = shared_from_this(), response = std::move(response)]() mutable {
+    asio::post(loop_.executor, [self = shared_from_this(), response = std::move(response)]() mutable {
       self->WriteTerminalResponse(std::move(response));
     });
   }
@@ -680,7 +713,7 @@ class Connection final : public std::enable_shared_from_this<Connection> {
     }
     auto gate = std::make_shared<StreamGate>();
     auto sink = std::make_shared<ConnectionStream>(self, gate);
-    asio::post(self->loop_.context, [self, gate = std::move(gate)] { self->ActivateStream(gate); });
+    asio::post(self->loop_.executor, [self, gate = std::move(gate)] { self->ActivateStream(gate); });
     if (!initial_sent && !event.response.body.empty()) {
       const auto initial = co_await sink->Write(std::move(event.response.body));
       if (!initial.ok()) {
@@ -794,9 +827,9 @@ namespace http_runtime {
 
 struct EventHttpListener::Impl final {
   Impl(EventHttpServer::AsyncHandler handler, NativeHttpHandler native_handler, EventHttpServerOptions options,
-       http_runtime::SelectNativeLane select_lane)
+       http_runtime::SelectNativeLane select_lane, http_runtime::NativeLane socket_lane)
       : runtime(std::make_shared<Runtime>(std::move(handler), std::move(options), std::move(select_lane),
-                                          static_cast<bool>(native_handler))) {
+                                          static_cast<bool>(native_handler), std::move(socket_lane))) {
     if (native_handler) {
       runtime->native_handler = std::make_shared<const NativeHttpHandler>(std::move(native_handler));
     }
@@ -818,9 +851,9 @@ struct EventHttpListener::Impl final {
     IoError ignored;
     ignored = runtime->acceptor.close(ignored);
     if (runtime->secondary) {
-      asio::post(runtime->secondary->context, [state = runtime] { StopLoop(state, *state->secondary); });
+      asio::post(runtime->secondary->executor, [state = runtime] { StopLoop(state, *state->secondary); });
     }
-    StopLoop(runtime, runtime->network);
+    asio::dispatch(runtime->network.executor, [state = runtime] { StopLoop(state, state->network); });
   }
   void StartConnection(NetworkLoop& loop, Tcp::socket socket) {
     runtime->active_connections.fetch_add(1, std::memory_order_relaxed);
@@ -833,11 +866,7 @@ struct EventHttpListener::Impl final {
       loop.connections.insert(connection);
       connection->Start();
     };
-    if (&loop == &runtime->network) {
-      start();
-    } else {
-      asio::post(loop.context, std::move(start));
-    }
+    asio::dispatch(loop.executor, std::move(start));
   }
   void Accept() {
     const auto active = runtime->active_connections.load(std::memory_order_relaxed);
@@ -846,7 +875,7 @@ struct EventHttpListener::Impl final {
             ? *runtime->secondary
             : runtime->network;
     accept_to_secondary = !accept_to_secondary;
-    runtime->acceptor.async_accept(loop.context, [this, &loop](IoError error, Tcp::socket socket) {
+    runtime->acceptor.async_accept(loop.executor, [this, &loop](IoError error, Tcp::socket socket) {
       if (error) {
         Stop();
         return;
@@ -871,9 +900,10 @@ struct EventHttpListener::Impl final {
 };
 
 EventHttpListener::EventHttpListener(EventHttpServer::AsyncHandler handler, NativeHttpHandler native_handler,
-                                     EventHttpServerOptions options, http_runtime::SelectNativeLane select_lane)
+                                     EventHttpServerOptions options, http_runtime::SelectNativeLane select_lane,
+                                     http_runtime::NativeLane socket_lane)
     : impl_(std::make_unique<Impl>(std::move(handler), std::move(native_handler), std::move(options),
-                                   std::move(select_lane))) {}
+                                   std::move(select_lane), std::move(socket_lane))) {}
 
 std::size_t EventHttpListener::network_workers() const noexcept { return impl_->runtime->NetworkWorkers(); }
 
@@ -930,7 +960,7 @@ core::Result<void> EventHttpListener::Start() {
     for (std::size_t index = 0; index < options.application_threads; ++index) {
       impl_->application_threads.emplace_back([this] { (void)impl_->runtime->application.run(); });
     }
-    if (rt.secondary) {
+    if (rt.secondary && !rt.secondary->dispatcher_lane) {
       impl_->secondary_thread = std::thread([&rt] { (void)rt.secondary->context.run(); });
     }
     impl_->network_thread = std::thread([&rt] { (void)rt.network.context.run(); });

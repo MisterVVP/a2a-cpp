@@ -46,12 +46,14 @@ EventHttpServer::EventHttpServer(AsyncHandler handler, EventHttpServerOptions op
 EventHttpServer::EventHttpServer(std::shared_ptr<engine::AsyncDispatcher> dispatcher, lf::a2a::v1::AgentCard card,
                                  const ServerBindingsOptions& bindings, EventHttpServerOptions options) {
   http_runtime::SelectNativeLane select_lane;
+  http_runtime::NativeLane socket_lane;
   if (dispatcher) {
+    socket_lane = http_runtime::NativeHttpWorkQueue::SelectSocketLane(*dispatcher, card);
     select_lane = [dispatcher] { return dispatcher->NativeHttpLane(); };
   }
   auto handler = http_runtime::EventHttpHandlerFactory::Native(std::move(dispatcher), std::move(card), bindings);
   impl_ = std::make_unique<Impl>(std::make_unique<http_runtime::EventHttpListener>(
-      AsyncHandler{}, std::move(handler), std::move(options), std::move(select_lane)));
+      AsyncHandler{}, std::move(handler), std::move(options), std::move(select_lane), std::move(socket_lane)));
 }
 
 EventHttpServer::~EventHttpServer() = default;

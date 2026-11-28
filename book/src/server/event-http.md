@@ -82,6 +82,23 @@ event can share the write that commits the response headers.
 handler. The HTTP runtime relies on that handler's admission and cancellation
 contracts.
 
+The experimental connection-affine path lets an `AsyncRuntime` worker own the
+connection's socket, timers and request execution. The listener still accepts
+connections on its own thread. Set `AsyncDispatcherOptions::nonblocking_application`
+only if every operation and cancellation callback on the runtime returns or
+suspends promptly. The SDK recognizes `BlockingExecutorAdapter` automatically
+because it sends backend calls to its bounded pool. A configured security policy,
+interceptor, task store or agent-card provider keeps the socket loops separate.
+
+The first active connection uses its socket worker for preparation and dispatch.
+As more connections open, each selects a dispatcher worker in round-robin order
+and keeps that assignment for its lifetime. When the two workers coincide, a
+request of at most 4 KiB starts directly. A larger request on a listener sharing socket workers goes to
+the listener's application workers for preparation, then queues dispatch on the
+runtime. Discovery cards larger than 4 KiB in protobuf encoding retain separate
+socket workers. Admission, ordered writes and the response encoding budget
+apply in both configurations.
+
 An async response may place already available SSE bytes in `response.body`.
 The listener sends this prefix before invoking the stream producer and combines
 it with the headers when both fit the output bound. The producer writes only

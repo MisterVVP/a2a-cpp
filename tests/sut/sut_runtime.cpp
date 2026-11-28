@@ -226,7 +226,9 @@ int ServeReadFixture(server::EventHttpServer& server) {
 int RunReadFixture(const SutConfig& listener, const SutRuntimeOptions& options) {
   const auto event_options = EventOptions(listener, options);
   if (options.read_fixture == SutReadFixture::kDispatcher) {
-    server::engine::AsyncRuntime engine(std::make_shared<ImmediateRead>());
+    server::engine::AsyncDispatcherOptions execution;
+    execution.nonblocking_application = true;
+    server::engine::AsyncRuntime engine(std::make_shared<ImmediateRead>(), std::move(execution));
     server::EventHttpServer server(engine.dispatcher(), {}, BindingOptions(), event_options);
     return ServeReadFixture(server);
   }
