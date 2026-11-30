@@ -46,19 +46,6 @@ class JsonRpcServerTransport final {
     google::protobuf::Value value_;
   };
 
-  struct JsonRpcEnvelope final {
-    ResponseId id;
-    std::string method;
-    std::string params;
-  };
-
-  struct JsonRpcRequest final {
-    ResponseId id;
-    DispatchRequest dispatch;
-  };
-
-  [[nodiscard]] static core::Result<JsonRpcRequest> ParseRequest(const JsonRpcEnvelope& envelope);
-  [[nodiscard]] static core::Result<JsonRpcEnvelope> ParseEnvelope(std::string_view body);
   [[nodiscard]] static core::Result<std::string> SerializeSuccessEnvelope(const ResponseId& id,
                                                                           const google::protobuf::Value& result);
   [[nodiscard]] static core::Result<google::protobuf::Value> SerializeDispatchResult(DispatcherOperation operation,

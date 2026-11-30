@@ -791,7 +791,7 @@ core::Result<PreparedResponse<RestResponse>> RestTransport::Prepare(const RestRe
     return PreparedResponse<RestResponse>(BuildErrorResponse(*content_type_error));
   }
 
-  const auto dispatch_request = BuildDispatchRequest(request);
+  auto dispatch_request = BuildDispatchRequest(request);
   if (!dispatch_request.has_value()) {
     if (request.method == core::http::kMethodGet && request.path == RestEndpointPaths::kTaskCollection) {
       return PreparedResponse<RestResponse>(
@@ -801,7 +801,7 @@ core::Result<PreparedResponse<RestResponse>> RestTransport::Prepare(const RestRe
         core::Error::Validation(internal::messages::kNoMatchingRestRoute).WithHttpStatus(core::http::kStatusNotFound)));
   }
 
-  return PreparedResponse<RestResponse>(MakePlan(*dispatch_request, request.context));
+  return PreparedResponse<RestResponse>(MakePlan(std::move(*dispatch_request), request.context));
 }
 
 PreparedDispatch<RestResponse> RestTransport::MakePlan(DispatchRequest request, RequestContext context) {
