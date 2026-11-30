@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <utility>
 #include <vector>
@@ -89,7 +90,8 @@ class AsyncDispatcher final : private core::NonCopyableOrMovable {
       DispatchRequest request, RequestContext metadata, TransportCompletion completion,
       std::optional<RequestExecution::Clock::time_point> deadline, std::shared_ptr<AsyncServerStreamSession> stream,
       std::optional<std::size_t> ingress_lane = {},
-      const std::function<void(const std::shared_ptr<RequestExecution>&)>& admitted = {});
+      const std::function<void(const std::shared_ptr<RequestExecution>&)>& admitted = {},
+      std::stop_token transport_shutdown = {});
   struct State;
   std::shared_ptr<State> state_;
 };

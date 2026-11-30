@@ -41,6 +41,7 @@ class DispatchSession final : private core::NonCopyableOrMovable {
   std::optional<DispatchRequest> Prepare() const;
   std::optional<core::Result<DispatchResponse>> Handle() const;
   void Project(core::Result<DispatchResponse>& result) const;
+  void Project(core::Result<DispatchResponse>& result, const RequestContext& context) const;
   void After(const core::Result<DispatchResponse>& result,
              InterceptorExceptionPolicy exceptions = InterceptorExceptionPolicy::kPropagate) const;
 

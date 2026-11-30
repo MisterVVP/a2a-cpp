@@ -27,6 +27,7 @@
 #include "a2a/core/version.h"
 #include "a2a/server/agent_card/agent_card_serializer.h"
 #include "a2a/server/http_server_response_builder.h"
+#include "server/transport/http_request_context.h"
 #include "transport_components.h"
 
 namespace a2a::server {
@@ -449,7 +450,7 @@ core::Result<PreparedResponse<HttpServerResponse>> RestServerTransport::Prepare(
                                core::protocol_error_reasons::kExtensionSupportRequired));
   }
 
-  const auto rest_request = BuildRestRequest(request);
+  auto rest_request = BuildRestRequest(request);
   if (!rest_request.ok()) {
     return PreparedResponse<HttpServerResponse>(
         BuildValidatedErrorResponse(core::http::kStatusNotFound, internal::messages::kNoMatchingRestRoute,
@@ -466,7 +467,7 @@ core::Result<PreparedResponse<HttpServerResponse>> RestServerTransport::Prepare(
   auto plan = std::get<PreparedDispatch<RestResponse>>(std::move(prepared.value()));
   return PreparedResponse<HttpServerResponse>(PreparedDispatch<HttpServerResponse>{
       .request = std::move(plan.request),
-      .context = std::move(plan.context),
+      .context = internal::HttpRequestContext(request.remote_address, std::move(rest_request.value().headers)),
       .complete = [complete = std::move(plan.complete), extensions = extensions.value()](
                       core::Result<DispatchResponse> result) -> core::Result<HttpServerResponse> {
         auto response = complete(std::move(result));
@@ -517,13 +518,6 @@ core::Result<RestRequest> RestServerTransport::BuildRestRequest(const HttpServer
   rest_request.path = std::move(path);
   rest_request.body = request.body;
   rest_request.headers = request.headers;
-  rest_request.context.remote_address = request.remote_address.empty()
-                                            ? std::optional<std::string>{}
-                                            : std::optional<std::string>(request.remote_address);
-  rest_request.context.client_headers = request.headers;
-  rest_request.context.protocol_version = core::Version::kProtocolVersion;
-  rest_request.context.auth_metadata = ExtractAuthMetadata(request.headers);
-
   if (query_start != std::string::npos) {
     const auto parsed = internal::ParseRestQueryString(std::string_view(request.target).substr(query_start + 1),
                                                        &rest_request.query_params);
@@ -580,19 +574,13 @@ core::Result<PreparedResponse<HttpServerResponse>> RestServerTransport::PrepareE
         BuildJsonErrorResponse(core::http::kStatusBadRequest, extensions.error().message(),
                                core::protocol_error_reasons::kExtensionSupportRequired));
   }
-  RequestContext context;
-  context.remote_address = request.remote_address.empty() ? std::optional<std::string>{}
-                                                          : std::optional<std::string>(request.remote_address);
-  context.client_headers = request.headers;
-  context.protocol_version = core::Version::kProtocolVersion;
-  context.auth_metadata = ExtractAuthMetadata(request.headers);
   lf::a2a::v1::GetExtendedAgentCardRequest card_request;
   if (!tenant.empty()) {
     card_request.set_tenant(std::string(tenant));
   }
   return PreparedResponse<HttpServerResponse>(PreparedDispatch<HttpServerResponse>{
       .request = {.operation = DispatcherOperation::kGetExtendedAgentCard, .payload = card_request},
-      .context = std::move(context),
+      .context = internal::HttpRequestContext(request.remote_address, request.headers),
       .complete = [extensions = extensions.value(), include_legacy = options_.include_legacy_transport_fields](
                       core::Result<DispatchResponse> dispatch) -> core::Result<HttpServerResponse> {
         if (!dispatch.ok()) {

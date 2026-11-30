@@ -395,8 +395,8 @@ TEST(EventHttpServer, NativeDispatcherReusesRestAndJsonRpcValidationAndSseEncodi
 }
 
 void SubmitNativeRequest(const http_runtime::NativeHttpHandler& handler, std::string_view wire,
-                         engine::RequestExecutionContext context, http_runtime::NativeHttpCompletion completion,
-                         const http_runtime::NativeHttpWorkQueue& work,
+                         const std::shared_ptr<http_runtime::NativeHttpReply>& reply,
+                         http_runtime::NativeHttpCompletion completion, const http_runtime::NativeHttpWorkQueue& work,
                          http_runtime::NativeHttpStreamFactory stream_factory = {}) {
   std::size_t consumed = 0;
   auto parsed = HttpAdapter{}.ParseRequest(wire, consumed);
@@ -409,7 +409,8 @@ void SubmitNativeRequest(const http_runtime::NativeHttpHandler& handler, std::st
     ADD_FAILURE() << kIncompleteNativeRequest;
     return;
   }
-  handler(std::move(*request), std::move(context), std::move(completion), std::move(stream_factory), work);
+  reply->SetCompletion(std::move(completion));
+  handler(std::move(*request), reply, std::move(stream_factory), work);
 }
 
 void ExpectNativeSerialization(std::string_view wire, bool offloaded, std::string_view expected) {
@@ -418,9 +419,8 @@ void ExpectNativeSerialization(std::string_view wire, bool offloaded, std::strin
   auto dispatcher =
       std::make_shared<engine::AsyncDispatcher>(std::make_shared<NativeBackend>(), dispatch.get_executor());
   const auto handler = http_runtime::EventHttpHandlerFactory::Native(dispatcher, {}, {});
-  engine::RequestExecution connection;
   std::optional<core::Result<HttpServerResponse>> reply;
-  SubmitNativeRequest(handler, wire, connection.Context(),
+  SubmitNativeRequest(handler, wire, std::make_shared<http_runtime::NativeHttpReply>(),
                       [&reply](core::Result<HttpServerResponse> result) { reply.emplace(std::move(result)); },
                       {.executor = encoding.get_executor()});
   (void)dispatch.run();
@@ -471,24 +471,69 @@ TEST(EventHttpServer, NativeConcurrentUnaryRepliesOffloadUntilContentionClears) 
       std::make_shared<engine::AsyncDispatcher>(std::make_shared<NativeBackend>(), dispatch.get_executor());
   const auto handler = http_runtime::EventHttpHandlerFactory::Native(dispatcher, {}, {});
   const http_runtime::NativeHttpWorkQueue work{.executor = encoding.get_executor()};
-  std::array<engine::RequestExecution, kConcurrentNativeRequests> connections;
   std::size_t completed = 0;
   const auto complete = [&completed](const core::Result<HttpServerResponse>& result) {
     EXPECT_TRUE(result.ok());
     ++completed;
   };
-  for (auto& connection : connections) {
-    SubmitNativeRequest(handler, kRestTask, connection.Context(), complete, work);
+  for (std::size_t index = 0; index < kConcurrentNativeRequests; ++index) {
+    SubmitNativeRequest(handler, kRestTask, std::make_shared<http_runtime::NativeHttpReply>(), complete, work);
   }
   (void)dispatch.run();
   EXPECT_EQ(completed, 0U);
   (void)encoding.run();
   EXPECT_EQ(completed, kConcurrentNativeRequests);
   dispatch.restart();
-  engine::RequestExecution next;
-  SubmitNativeRequest(handler, kRestTask, next.Context(), complete, work);
+  SubmitNativeRequest(handler, kRestTask, std::make_shared<http_runtime::NativeHttpReply>(), complete, work);
   (void)dispatch.run();
   EXPECT_EQ(completed, kConcurrentNativeRequests + 1);
+}
+
+TEST(EventHttpServer, QueuedEncodingReleasesDispatcherCapacityBeforeTransportCompletion) {
+  asio::io_context dispatch;
+  asio::io_context encoding;
+  engine::AsyncDispatcherOptions options;
+  options.max_pending = 1;
+  const auto dispatcher =
+      std::make_shared<engine::AsyncDispatcher>(std::make_shared<NativeBackend>(), dispatch.get_executor(), options);
+  const auto handler = http_runtime::EventHttpHandlerFactory::Native(dispatcher, {}, {});
+  const http_runtime::NativeHttpWorkQueue work{.executor = encoding.get_executor()};
+  std::size_t completed = 0;
+  const auto complete = [&completed](const core::Result<HttpServerResponse>& result) {
+    ASSERT_TRUE(result.ok());
+    EXPECT_EQ(result.value().status_code, core::http::kStatusOk);
+    ++completed;
+  };
+  const auto first = std::make_shared<http_runtime::NativeHttpReply>();
+  SubmitNativeRequest(handler, kLargeListTasksRequest, first, complete, work);
+  (void)dispatch.run();
+  EXPECT_EQ(completed, 0U);
+  dispatch.restart();
+  SubmitNativeRequest(handler, kRestTask, std::make_shared<http_runtime::NativeHttpReply>(), complete, work);
+  (void)dispatch.run();
+  (void)encoding.run();
+  EXPECT_EQ(completed, kConcurrentNativeRequests);
+}
+
+TEST(EventHttpServer, DisconnectBeforeAdmissionDeliversOneTerminalReply) {
+  asio::io_context dispatch;
+  asio::io_context encoding;
+  const auto dispatcher =
+      std::make_shared<engine::AsyncDispatcher>(std::make_shared<NativeBackend>(), dispatch.get_executor());
+  const auto handler = http_runtime::EventHttpHandlerFactory::Native(dispatcher, {}, {});
+  const auto reply = std::make_shared<http_runtime::NativeHttpReply>();
+  reply->Cancel(engine::RequestCancellationReason::kServerShutdown);
+  std::size_t completions = 0;
+  SubmitNativeRequest(handler, kRestTask, reply,
+                      [&](const core::Result<HttpServerResponse>& result) {
+                        EXPECT_FALSE(result.ok());
+                        ++completions;
+                      },
+                      {.executor = encoding.get_executor()});
+  (void)dispatch.run();
+  (void)encoding.run();
+  reply->Cancel();
+  EXPECT_EQ(completions, 1U);
 }
 
 class NativeStreamProbe final : public http_runtime::NativeHttpStream {
@@ -511,19 +556,18 @@ TEST(EventHttpServer, IdleNativeStreamLeavesUnarySerializationInline) {
   auto dispatcher =
       std::make_shared<engine::AsyncDispatcher>(std::make_shared<NativeBackend>(), dispatch.get_executor());
   const auto handler = http_runtime::EventHttpHandlerFactory::Native(dispatcher, {}, {});
-  engine::RequestExecution subscription;
-  engine::RequestExecution unary;
   const auto stream = std::make_shared<NativeStreamProbe>();
   const http_runtime::NativeHttpWorkQueue work{.executor = encoding.get_executor()};
   SubmitNativeRequest(
-      handler, kIdleSubscription, subscription.Context(), [](core::Result<HttpServerResponse>) {}, work,
+      handler, kIdleSubscription, std::make_shared<http_runtime::NativeHttpReply>(),
+      [](core::Result<HttpServerResponse>) {}, work,
       [stream] { return std::shared_ptr<http_runtime::NativeHttpStream>(stream); });
   (void)dispatch.poll();
   EXPECT_TRUE(stream->started);
 
   bool completed = false;
   SubmitNativeRequest(
-      handler, kListTasksRequest, unary.Context(),
+      handler, kListTasksRequest, std::make_shared<http_runtime::NativeHttpReply>(),
       [&completed](const core::Result<HttpServerResponse>& result) { completed = result.ok(); }, work);
   (void)dispatch.poll();
   EXPECT_TRUE(completed);
@@ -722,11 +766,11 @@ TEST(EventHttpServer, ShutdownKeepsNativeHandlerAliveUntilInvocationReturns) {
   auto released = release.get_future();
   http_runtime::NativeHttpHandler handler =
       [response = std::move(response), &application, &released](
-          HttpServerRequest, engine::RequestExecutionContext, http_runtime::NativeHttpCompletion complete,
+          HttpServerRequest, const std::shared_ptr<http_runtime::NativeHttpReply>& reply,
           const http_runtime::NativeHttpStreamFactory&, const http_runtime::NativeHttpWorkQueue& work) {
         auto& wait = released;
         application.set_value(work.executor);
-        complete(*response);
+        reply->Respond(*response);
         wait.wait();
       };
   http_runtime::EventHttpListener listener(DrainProbeHandler{.probe = std::move(probe)}, std::move(handler),
@@ -750,10 +794,10 @@ constexpr auto kBorrowedJoinObservation = std::chrono::milliseconds(50);
 http_runtime::NativeHttpHandler BorrowedIngressHandler(asio::thread_pool::executor_type executor,
                                                        std::future<void>& released, std::atomic_bool& returned) {
   return [executor, &released, &returned](
-             HttpServerRequest request, engine::RequestExecutionContext, http_runtime::NativeHttpCompletion complete,
+             HttpServerRequest request, const std::shared_ptr<http_runtime::NativeHttpReply>& reply,
              const http_runtime::NativeHttpStreamFactory&, const http_runtime::NativeHttpWorkQueue&) {
     EXPECT_TRUE(executor.running_in_this_thread());
-    complete(Respond(request));
+    reply->Respond(Respond(request));
     released.wait();
     returned = true;
   };

@@ -444,103 +444,134 @@ bool CanEncodeInline(const DispatchResult& result) {
   return std::holds_alternative<std::monostate>(payload);
 }
 
-class NativeReply final : public std::enable_shared_from_this<NativeReply>, private core::NonCopyableOrMovable {
- public:
-  NativeReply(PreparedDispatch<HttpServerResponse>& plan, NativeHttpCompletion done,
-              std::shared_ptr<std::atomic_size_t> active_unary = {})
-      : serialize_(std::move(plan.complete)), done_(std::move(done)), active_unary_(std::move(active_unary)) {
-    if (active_unary_) {
-      active_unary_->fetch_add(1, std::memory_order_relaxed);
-    }
+constexpr auto kDispatchResponseEncodingFailed = "HTTP dispatch response encoding failed";
+}  // namespace
+
+void NativeHttpReply::SetCompletion(NativeHttpCompletion done) { done_ = std::move(done); }
+
+void NativeHttpReply::Respond(core::Result<HttpServerResponse> result) {
+  if (TryClaim()) {
+    Complete(std::move(result));
   }
+}
 
-  ~NativeReply() { ReleaseUnary(); }
-
-  void Deliver(DispatchResult result) {
-    const auto done = Claim();
-    if (done) {
-      Complete(done, Encode(std::move(result)));
-    }
+void NativeHttpReply::Prepare(PreparedDispatch<HttpServerResponse>& plan,
+                              std::shared_ptr<std::atomic_size_t> active_unary) {
+  serialize_ = std::move(plan.complete);
+  active_unary_ = std::move(active_unary);
+  if (active_unary_) {
+    active_unary_->fetch_add(1, std::memory_order_relaxed);
   }
+}
 
-  void Schedule(DispatchResult result, const NativeHttpWorkQueue& work) {
-    const auto done = Claim();
-    if (!done) {
-      return;
-    }
-    if (active_unary_->load(std::memory_order_relaxed) == 1 && CanEncodeInline(result)) {
-      Complete(done, Encode(std::move(result)));
-      return;
-    }
-    try {
-      asio::post(work.executor, [self = shared_from_this(), done, result = std::move(result)]() mutable {
-        self->Complete(done, self->Encode(std::move(result)));
-      });
-    } catch (...) {
-      Complete(done, core::Error::Internal(kDispatchResponseEncodingFailed));
-    }
-  }
+NativeHttpReply::~NativeHttpReply() { ReleaseUnary(); }
 
-  void Cancel() {
-    auto done = Claim();
-    if (done) {
-      Complete(done, core::Error::Network(std::string(kCancelled)));
-    }
-  }
+bool NativeHttpReply::Cancelled() const {
+  std::lock_guard lock(mutex_);
+  return cancelled_.has_value();
+}
 
-  void ObserveDisconnect(const std::shared_ptr<engine::AsyncDispatcher>& dispatcher,
-                         std::shared_ptr<engine::RequestExecution> execution, engine::RequestExecutionContext context) {
-    cancellation_ = CancelOnDisconnect(std::move(context), dispatcher, std::move(execution), [weak = weak_from_this()] {
-      if (const auto reply = weak.lock()) {
-        reply->Cancel();
-      }
-    });
-  }
-
-  NativeHttpCompletion Claim() {
+void NativeHttpReply::Cancel(engine::RequestCancellationReason reason) {
+  std::shared_ptr<engine::AsyncDispatcher> dispatcher;
+  std::shared_ptr<engine::RequestExecution> source;
+  {
     std::lock_guard lock(mutex_);
-    return std::exchange(done_, {});
+    if (cancelled_) {
+      return;
+    }
+    cancelled_ = reason;
+    dispatcher = std::move(dispatcher_);
+    source = source_.lock();
   }
+  if (source) {
+    dispatcher->Cancel(std::move(source), reason);
+    Respond(core::Error::Network(std::string(kCancelled)));
+  }
+}
 
- private:
-  static constexpr auto kDispatchResponseEncodingFailed = "HTTP dispatch response encoding failed";
-
-  core::Result<HttpServerResponse> Encode(DispatchResult result) {
-    try {
-      return serialize_(std::move(result));
-    } catch (...) {
-      return core::Error::Internal(kDispatchResponseEncodingFailed);
+void NativeHttpReply::Bind(const std::shared_ptr<engine::AsyncDispatcher>& dispatcher,
+                           const std::shared_ptr<engine::RequestExecution>& source) {
+  std::optional<engine::RequestCancellationReason> reason;
+  {
+    std::lock_guard lock(mutex_);
+    reason = cancelled_;
+    if (!reason) {
+      dispatcher_ = dispatcher;
+      source_ = source;
+      return;
     }
   }
+  (void)source->Cancel(*reason);
+  Respond(core::Error::Network(std::string(kCancelled)));
+}
 
-  void Complete(const NativeHttpCompletion& done, core::Result<HttpServerResponse> result) {
-    ReleaseUnary();
-    done(std::move(result));
+bool NativeHttpReply::TryClaim() {
+  std::lock_guard lock(mutex_);
+  if (claimed_) {
+    return false;
   }
+  claimed_ = true;
+  source_.reset();
+  dispatcher_.reset();
+  return true;
+}
 
-  void ReleaseUnary() noexcept {
-    if (const auto active = std::move(active_unary_)) {
-      active->fetch_sub(1, std::memory_order_relaxed);
-    }
+NativeHttpCompletion NativeHttpReply::Claim() { return TryClaim() ? std::move(done_) : NativeHttpCompletion{}; }
+
+void NativeHttpReply::Deliver(DispatchResult result) {
+  if (TryClaim()) {
+    Complete(Encode(std::move(result)));
   }
+}
 
-  decltype(PreparedDispatch<HttpServerResponse>::complete) serialize_;
-  std::mutex mutex_;
-  NativeHttpCompletion done_;
-  std::shared_ptr<std::atomic_size_t> active_unary_;
-  std::unique_ptr<StopCallback> cancellation_;
-};
+void NativeHttpReply::Schedule(DispatchResult result, const NativeHttpWorkQueue& work) {
+  if (!TryClaim()) {
+    return;
+  }
+  if (active_unary_->load(std::memory_order_relaxed) == 1 && CanEncodeInline(result)) {
+    Complete(Encode(std::move(result)));
+    return;
+  }
+  try {
+    asio::post(work.executor, [self = shared_from_this(), result = std::move(result)]() mutable {
+      self->Complete(self->Encode(std::move(result)));
+    });
+  } catch (...) {
+    Complete(core::Error::Internal(kDispatchResponseEncodingFailed));
+  }
+}
 
+core::Result<HttpServerResponse> NativeHttpReply::Encode(DispatchResult result) {
+  try {
+    return serialize_(std::move(result));
+  } catch (...) {
+    return core::Error::Internal(kDispatchResponseEncodingFailed);
+  }
+}
+
+void NativeHttpReply::Complete(core::Result<HttpServerResponse> result) {
+  auto done = std::move(done_);
+  ReleaseUnary();
+  done(std::move(result));
+}
+
+void NativeHttpReply::ReleaseUnary() noexcept {
+  if (const auto active = std::move(active_unary_)) {
+    active->fetch_sub(1, std::memory_order_relaxed);
+  }
+}
+
+namespace {
 void DirectUnary(const std::shared_ptr<engine::AsyncDispatcher>& dispatcher, PreparedDispatch<HttpServerResponse> plan,
-                 engine::RequestExecutionContext context, NativeHttpCompletion done, const NativeHttpWorkQueue& work,
+                 const std::shared_ptr<NativeHttpReply>& reply, const NativeHttpWorkQueue& work,
                  const std::shared_ptr<std::atomic_size_t>& active_unary) {
-  const auto reply = std::make_shared<NativeReply>(plan, std::move(done), active_unary);
+  reply->Prepare(plan, active_unary);
   auto execution = work.Dispatch(
       *dispatcher, plan,
       [reply, work](DispatchResult result, const engine::RequestExecutionContext&) {
         reply->Schedule(std::move(result), work);
       },
-      nullptr, [&](const auto& source) { reply->ObserveDisconnect(dispatcher, source, std::move(context)); });
+      nullptr, [&](const auto& source) { reply->Bind(dispatcher, source); });
   if (!execution.ok()) {
     reply->Deliver(execution.error());
   }
@@ -554,13 +585,15 @@ bool IsCompactStatusEvent(const lf::a2a::v1::StreamResponse& event, std::size_t 
 
 class DirectStream final : public engine::AsyncServerStreamSession {
  public:
-  DirectStream(PreparedDispatch<HttpServerResponse>& plan, NativeHttpCompletion done,
+  DirectStream(PreparedDispatch<HttpServerResponse>& plan, std::shared_ptr<NativeHttpReply> reply,
                std::shared_ptr<NativeHttpStream> stream)
       : head_(plan.complete(DispatchResponse(std::make_unique<EmptySession>()))),
-        reply_(std::make_shared<NativeReply>(plan, std::move(done))),
+        reply_(std::move(reply)),
         encode_(std::move(plan.encode_event)),
         encode_error_(std::move(plan.encode_error)),
-        stream_(std::move(stream)) {}
+        stream_(std::move(stream)) {
+    reply_->Prepare(plan);
+  }
 
   asio::awaitable<core::Result<void>> Write(lf::a2a::v1::StreamResponse event) override {
     auto frame = encode_(event);
@@ -616,11 +649,6 @@ class DirectStream final : public engine::AsyncServerStreamSession {
     }
   }
 
-  void ObserveDisconnect(const std::shared_ptr<engine::AsyncDispatcher>& dispatcher,
-                         std::shared_ptr<engine::RequestExecution> execution, engine::RequestExecutionContext context) {
-    reply_->ObserveDisconnect(dispatcher, std::move(execution), std::move(context));
-  }
-
  private:
   asio::awaitable<core::Result<void>> WriteFrame(std::string bytes) {
     if (started_) {
@@ -635,7 +663,7 @@ class DirectStream final : public engine::AsyncServerStreamSession {
   static asio::awaitable<core::Result<void>> WriteError(core::Error error) { co_return std::move(error); }
 
   core::Result<HttpServerResponse> head_;
-  std::shared_ptr<NativeReply> reply_;
+  std::shared_ptr<NativeHttpReply> reply_;
   decltype(PreparedDispatch<HttpServerResponse>::encode_event) encode_;
   decltype(PreparedDispatch<HttpServerResponse>::encode_error) encode_error_;
   std::shared_ptr<NativeHttpStream> stream_;
@@ -668,34 +696,33 @@ NativeHttpHandler EventHttpHandlerFactory::Native(std::shared_ptr<engine::AsyncD
   const auto bindings = std::make_shared<Bindings>(std::move(dispatcher), std::move(card), options);
   auto active_unary = std::make_shared<std::atomic_size_t>(0);
   return [bindings, active_unary = std::move(active_unary)](
-             const HttpServerRequest& request, engine::RequestExecutionContext context, NativeHttpCompletion done,
+             const HttpServerRequest& request, const std::shared_ptr<NativeHttpReply>& reply,
              const NativeHttpStreamFactory& stream_factory, const NativeHttpWorkQueue& work) {
     auto prepared = bindings->mux.PrepareRequest(request);
     if (!prepared.ok()) {
-      done(prepared.error());
+      reply->Respond(prepared.error());
       return;
     }
     if (auto* response = std::get_if<HttpServerResponse>(&prepared.value())) {
-      done(std::move(*response));
+      reply->Respond(std::move(*response));
       return;
     }
     auto plan = std::get<PreparedDispatch<HttpServerResponse>>(std::move(prepared.value()));
     if (plan.request.operation == DispatcherOperation::kSendStreamingMessage ||
         plan.request.operation == DispatcherOperation::kSubscribeTask) {
-      const auto stream = std::make_shared<DirectStream>(plan, std::move(done), stream_factory());
+      const auto stream = std::make_shared<DirectStream>(plan, reply, stream_factory());
       auto execution = work.Dispatch(
           *bindings->dispatcher, plan,
           [stream](DispatchResult result, const engine::RequestExecutionContext&) {
             stream->Complete(std::move(result));
           },
-          stream,
-          [&](const auto& source) { stream->ObserveDisconnect(bindings->dispatcher, source, std::move(context)); });
+          stream, [&](const auto& source) { reply->Bind(bindings->dispatcher, source); });
       if (!execution.ok()) {
         stream->Complete(execution.error());
       }
       return;
     }
-    DirectUnary(bindings->dispatcher, std::move(plan), std::move(context), std::move(done), work, active_unary);
+    DirectUnary(bindings->dispatcher, std::move(plan), reply, work, active_unary);
   };
 }
 }  // namespace a2a::server::http_runtime

@@ -28,6 +28,7 @@
 #include "a2a/core/protocol_errors.h"
 #include "a2a/core/protocol_methods.h"
 #include "a2a/core/protojson.h"
+#include "server/transport/http_request_context.h"
 #if defined(A2A_ENABLE_SUBSCRIPTION_DIAGNOSTICS)
 #include "core/subscription_diagnostics.h"
 #endif
@@ -907,25 +908,26 @@ core::Result<PreparedResponse<HttpServerResponse>> JsonRpcServerTransport::Prepa
         BuildErrorResponse(JsonRpcCodeFromError(error), error.message(), ResponseId{}, error, core::http::kStatusOk));
   }
 
-  const auto envelope = ParseEnvelope(request.body);
+  auto envelope = internal::ParseJsonRpcEnvelope(request.body);
   if (!envelope.ok()) {
     return PreparedResponse<HttpServerResponse>(BuildErrorResponse(ParseErrorCodeForRequestParsing(envelope.error()),
                                                                    envelope.error().message(), ResponseId{},
                                                                    envelope.error(), core::http::kStatusOk));
   }
 
+  const ResponseId id(std::move(envelope.value().id));
   const auto version = version_header_validator_.Validate(request.headers);
   if (!version.ok()) {
     const auto error = version.error().WithTransport(internal::transport_names::kJsonRpc);
-    return PreparedResponse<HttpServerResponse>(BuildErrorResponse(JsonRpcCodeFromError(error), error.message(),
-                                                                   envelope.value().id, error, core::http::kStatusOk));
+    return PreparedResponse<HttpServerResponse>(
+        BuildErrorResponse(JsonRpcCodeFromError(error), error.message(), id, error, core::http::kStatusOk));
   }
 
   const auto extensions = required_extensions_validator_.Validate(request.headers);
   if (!extensions.ok()) {
     const auto error = extensions.error().WithTransport(internal::transport_names::kJsonRpc);
-    return PreparedResponse<HttpServerResponse>(BuildErrorResponse(JsonRpcCodeFromError(error), error.message(),
-                                                                   envelope.value().id, error, core::http::kStatusOk));
+    return PreparedResponse<HttpServerResponse>(
+        BuildErrorResponse(JsonRpcCodeFromError(error), error.message(), id, error, core::http::kStatusOk));
   }
   const auto& activated_extensions = extensions.value();
   const auto build_validated_error_response =
@@ -937,30 +939,23 @@ core::Result<PreparedResponse<HttpServerResponse>> JsonRpcServerTransport::Prepa
         .Build();
   };
 
-  const auto parsed = ParseRequest(envelope.value());
+  auto parsed = BuildDispatchRequestFromMethod(envelope.value().method, envelope.value().params);
   if (!parsed.ok()) {
     return PreparedResponse<HttpServerResponse>(
-        build_validated_error_response(ParseErrorCodeForRequestParsing(parsed.error()), parsed.error().message(),
-                                       envelope.value().id, parsed.error(), core::http::kStatusOk));
+        build_validated_error_response(ParseErrorCodeForRequestParsing(parsed.error()), parsed.error().message(), id,
+                                       parsed.error(), core::http::kStatusOk));
   }
 
-  RequestContext context;
-  context.remote_address = request.remote_address.empty() ? std::optional<std::string>{}
-                                                          : std::optional<std::string>(request.remote_address);
-  context.client_headers = request.headers;
-  context.protocol_version = core::Version::kProtocolVersion;
-  context.auth_metadata = ExtractAuthMetadata(request.headers);
-
+  const auto operation = parsed.value().operation;
   return PreparedResponse<HttpServerResponse>(PreparedDispatch<HttpServerResponse>{
-      .request = parsed.value().dispatch,
-      .context = std::move(context),
+      .request = std::move(parsed.value()),
+      .context = internal::HttpRequestContext(request.remote_address, request.headers),
       .complete =
-          [id = parsed.value().id, operation = parsed.value().dispatch.operation,
-           activated_extensions](core::Result<DispatchResponse> dispatch) {
+          [id, operation, activated_extensions](core::Result<DispatchResponse> dispatch) {
             return Complete(id, operation, activated_extensions, std::move(dispatch));
           },
-      .encode_event = [id = parsed.value().id, prefix = std::string{}](
-                          const lf::a2a::v1::StreamResponse& event) mutable -> core::Result<std::string> {
+      .encode_event =
+          [id, prefix = std::string{}](const lf::a2a::v1::StreamResponse& event) mutable -> core::Result<std::string> {
         if (prefix.empty()) {
           auto encoded = BuildSseJsonRpcPrefix(id.value());
           if (!encoded.ok()) {
@@ -975,7 +970,7 @@ core::Result<PreparedResponse<HttpServerResponse>> JsonRpcServerTransport::Prepa
         }
         return bytes;
       },
-      .encode_error = [id = parsed.value().id](const core::Error& error) -> core::Result<std::string> {
+      .encode_error = [id](const core::Error& error) -> core::Result<std::string> {
         std::string bytes;
         const auto encoded = BuildSseJsonRpcErrorEvent(bytes, id.value(), error);
         if (!encoded.ok()) {
@@ -1076,15 +1071,6 @@ core::Result<HttpServerResponse> JsonRpcServerTransport::Handle(const HttpServer
   return plan.complete(dispatcher_->Dispatch(plan.request, plan.context));
 }
 
-core::Result<JsonRpcServerTransport::JsonRpcEnvelope> JsonRpcServerTransport::ParseEnvelope(std::string_view body) {
-  const auto parsed = internal::ParseJsonRpcEnvelope(body);
-  if (!parsed.ok()) {
-    return parsed.error();
-  }
-  return JsonRpcEnvelope{
-      .id = ResponseId(parsed.value().id), .method = parsed.value().method, .params = parsed.value().params};
-}
-
 core::Result<internal::JsonRpcEnvelope> internal::ParseJsonRpcEnvelope(std::string_view body) {
   core::internal::JsonDocument document;
   const auto parsed = document.ParseObject(body);
@@ -1116,16 +1102,6 @@ core::Result<internal::JsonRpcEnvelope> internal::ParseJsonRpcEnvelope(std::stri
   }
   return JsonRpcEnvelope{
       .id = core::internal::JsonToValue(id), .method = std::string(method), .params = std::move(params_json)};
-}
-
-core::Result<JsonRpcServerTransport::JsonRpcRequest> JsonRpcServerTransport::ParseRequest(
-    const JsonRpcEnvelope& envelope) {
-  const auto dispatch = BuildDispatchRequestFromMethod(envelope.method, envelope.params);
-  if (!dispatch.ok()) {
-    return dispatch.error();
-  }
-
-  return JsonRpcRequest{.id = envelope.id, .dispatch = dispatch.value()};
 }
 
 core::Result<google::protobuf::Value> JsonRpcServerTransport::SerializeDispatchResult(

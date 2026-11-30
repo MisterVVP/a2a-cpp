@@ -62,19 +62,22 @@ RequestExecution::RequestExecution(RequestContext metadata, std::optional<Clock:
 void RequestExecution::SetLane(std::size_t index) noexcept { state_->lane = index; }
 std::size_t RequestExecution::Lane() const noexcept { return state_->lane; }
 
-RequestExecution::~RequestExecution() { (void)Cancel(RequestCancellationReason::kServerShutdown); }
+RequestExecution::~RequestExecution() {
+  if (state_->outcome.load() == RequestOutcome::kPending) {
+    (void)Cancel(RequestCancellationReason::kServerShutdown);
+  }
+}
 
 RequestExecutionContext RequestExecution::Context() const noexcept { return RequestExecutionContext(state_); }
 
 bool RequestExecution::TryComplete(RequestCompletion completion, Clock::time_point now) noexcept {
-  const auto state = state_;
-  const auto deadline = state->deadline;
+  const auto deadline = state_->deadline;
   if (deadline && now >= *deadline) {
-    (void)state->TryFinish(RequestOutcome::kDeadlineExceeded);
+    (void)Cancel(RequestCancellationReason::kDeadlineExceeded);
     return false;
   }
-  return state->TryFinish(completion == RequestCompletion::kSucceeded ? RequestOutcome::kSucceeded
-                                                                      : RequestOutcome::kFailed);
+  return state_->TryFinish(completion == RequestCompletion::kSucceeded ? RequestOutcome::kSucceeded
+                                                                       : RequestOutcome::kFailed);
 }
 
 bool RequestExecution::Cancel(RequestCancellationReason reason) noexcept {

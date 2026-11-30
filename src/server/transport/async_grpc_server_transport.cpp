@@ -72,29 +72,22 @@ std::optional<::grpc::StatusCode> CancellationStatus(RequestOutcome outcome) {
 
 struct AsyncGrpcServerTransport::State final {
   struct Call final {
-    struct Shutdown final {
-      Call* call;
-      void operator()() const { call->Cancel(RequestCancellationReason::kServerShutdown); }
-    };
-
     explicit Call(std::shared_ptr<engine::AsyncDispatcher> target) : dispatcher(std::move(target)) {}
 
-    void Bind(const std::shared_ptr<RequestExecution>& execution, std::stop_token token) {
-      source = execution;
-      shutdown.emplace(std::move(token), Shutdown{this});
+    std::weak_ptr<RequestExecution> TakeSource() {
+      return claimed.test_and_set() ? std::weak_ptr<RequestExecution>{} : std::move(source);
     }
 
     void Cancel(RequestCancellationReason reason) {
-      if (source && !cancelled.test_and_set()) {
-        dispatcher->Cancel(source, reason);
+      if (auto execution = TakeSource().lock()) {
+        dispatcher->Cancel(std::move(execution), reason);
       }
     }
 
     const std::shared_ptr<engine::AsyncDispatcher> dispatcher;
     std::vector<std::string> extensions;
-    std::shared_ptr<RequestExecution> source;
-    std::atomic_flag cancelled;
-    std::optional<std::stop_callback<Shutdown>> shutdown;
+    std::weak_ptr<RequestExecution> source;
+    std::atomic_flag claimed;
   };
 
   template <typename Response>
@@ -105,6 +98,7 @@ struct AsyncGrpcServerTransport::State final {
         : call(std::move(dispatcher)), context_(context), response_(response) {}
     Call call;
     void Complete(core::Result<DispatchResponse> result, const RequestExecutionContext& execution) {
+      (void)call.TakeSource();
       ::grpc::Status status;
       if (!result.ok()) {
         status = GrpcErrorStatus(result.error(), &context_, call.extensions, CancellationStatus(execution.Outcome()));
@@ -190,6 +184,7 @@ struct AsyncGrpcServerTransport::State final {
     Call call;
     [[nodiscard]] std::shared_ptr<Session> session() const { return session_; }
     void Complete(core::Result<DispatchResponse> result, const RequestExecutionContext& execution) {
+      (void)call.TakeSource();
       auto status = result.ok()
                         ? ::grpc::Status::OK
                         : GrpcErrorStatus(result.error(), &context_, {}, CancellationStatus(execution.Outcome()));
@@ -280,7 +275,7 @@ struct AsyncGrpcServerTransport::State final {
           reactor->Complete(std::move(result), execution);
         },
         SteadyDeadline(context.deadline()), reactor->session(), {},
-        [&](const auto& source) { reactor->call.Bind(source, shutdown.get_token()); });
+        [&](const auto& source) { reactor->call.source = source; }, shutdown.get_token());
     if (!admitted.ok()) {
       reactor->FinishOnce(GrpcErrorStatus(admitted.error(), &context));
     }
@@ -315,8 +310,8 @@ struct AsyncGrpcServerTransport::State final {
         [reactor](auto result, const RequestExecutionContext& execution) {
           reactor->Complete(std::move(result), execution);
         },
-        SteadyDeadline(context.deadline()), nullptr, {},
-        [&](const auto& source) { reactor->call.Bind(source, shutdown.get_token()); });
+        SteadyDeadline(context.deadline()), nullptr, {}, [&](const auto& source) { reactor->call.source = source; },
+        shutdown.get_token());
     if (!admitted.ok()) {
       reactor->Finish(GrpcErrorStatus(admitted.error(), &context, reactor->call.extensions));
     }

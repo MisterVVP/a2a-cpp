@@ -171,9 +171,8 @@ class ConnectionStream final : public HttpEventStream {
 
 class NativeConnectionStream final : public http_runtime::NativeHttpStream {
  public:
-  NativeConnectionStream(std::shared_ptr<Connection> connection, std::shared_ptr<engine::RequestExecution> execution,
-                         bool reusable)
-      : connection_(std::move(connection)), execution_(std::move(execution)), reusable_(reusable) {}
+  NativeConnectionStream(std::shared_ptr<Connection> connection, bool reusable)
+      : connection_(std::move(connection)), reusable_(reusable) {}
   asio::awaitable<core::Result<void>> Start(HttpServerResponse response, std::string first_event) override;
   asio::awaitable<core::Result<void>> Write(std::string bytes) override;
   [[nodiscard]] http_runtime::NativeHttpBatchLimits BatchLimits() const noexcept override;
@@ -183,7 +182,6 @@ class NativeConnectionStream final : public http_runtime::NativeHttpStream {
 
  private:
   std::shared_ptr<Connection> connection_;
-  std::shared_ptr<engine::RequestExecution> execution_;
   const std::shared_ptr<StreamGate> gate_ = std::make_shared<StreamGate>();
   const bool reusable_;
   bool close_ = true;
@@ -230,6 +228,9 @@ class Connection final : public std::enable_shared_from_this<Connection> {
     active_stream_.reset();
     if (execution_) {
       asio::post(runtime_->application, [execution = execution_, reason] { (void)execution->Cancel(reason); });
+    }
+    if (native_reply_) {
+      asio::post(runtime_->application, [reply = native_reply_, reason] { reply->Cancel(reason); });
     }
     FailQueued();
     loop_.connections.erase(shared_from_this());
@@ -476,11 +477,12 @@ class Connection final : public std::enable_shared_from_this<Connection> {
     input_.erase(0, consumed);
     processing_ = true;
     ++loop_.pending;
-    execution_ = std::make_shared<engine::RequestExecution>();
     if (auto native_handler = runtime_->native_handler) {
+      native_reply_ = std::make_shared<http_runtime::NativeHttpReply>();
       StartNative(std::move(parsed.value()), std::move(native_handler));
       return;
     }
+    execution_ = std::make_shared<engine::RequestExecution>();
     auto self = shared_from_this();
     auto execution = execution_;
     asio::co_spawn(runtime_->application, RunApplication(self, std::move(parsed.value()), execution_),
@@ -491,10 +493,10 @@ class Connection final : public std::enable_shared_from_this<Connection> {
 
   void StartNative(HttpServerRequest&& request, std::shared_ptr<const http_runtime::NativeHttpHandler> native_handler) {
     const bool borrowed = static_cast<bool>(native_lane_.first);
-    auto invoke = [self = shared_from_this(), execution = execution_, handler = std::move(native_handler),
+    auto invoke = [self = shared_from_this(), reply = native_reply_, handler = std::move(native_handler),
                    request = std::move(request), borrowed]() mutable {
       const auto callback = std::move(handler);
-      RunNative(self, *callback, std::move(request), execution, borrowed);
+      RunNative(self, *callback, std::move(request), reply, borrowed);
     };
     if (!borrowed) {
       asio::post(runtime_->application, std::move(invoke));
@@ -508,31 +510,33 @@ class Connection final : public std::enable_shared_from_this<Connection> {
   }
 
   static void RunNative(const std::shared_ptr<Connection>& self, const http_runtime::NativeHttpHandler& handler,
-                        HttpServerRequest&& request, const std::shared_ptr<engine::RequestExecution>& execution,
+                        HttpServerRequest&& request, const std::shared_ptr<http_runtime::NativeHttpReply>& reply,
                         bool borrowed) {
-    if (self->runtime_->stopping.load() || execution->Context().StopToken().stop_requested()) {
+    if (self->runtime_->stopping.load() || reply->Cancelled()) {
       if (!borrowed) {
-        (void)execution->Cancel(engine::RequestCancellationReason::kServerShutdown);
+        reply->Cancel(engine::RequestCancellationReason::kServerShutdown);
       }
-      self->PostTerminalResponse(execution, {}, {});
+      self->PostTerminalResponse({});
       return;
     }
     const bool reusable = HttpAdapter::IsConnectionReusable(request);
-    auto complete = [self, execution, reusable](core::Result<HttpServerResponse> result) {
+    reply->SetCompletion([self, reusable](core::Result<HttpServerResponse> result) {
       try {
         auto event = GetResponse(std::move(result));
-        self->PostTerminalResponse(execution, {}, self->EncodeResponse(event.response, reusable, false));
+        self->PostTerminalResponse(self->EncodeResponse(event.response, reusable, false));
       } catch (...) {
-        self->PostTerminalResponse(execution, std::current_exception(), {});
+        self->PostTerminalResponse({});
       }
-    };
+    });
     try {
-      handler(
-          std::move(request), execution->Context(), std::move(complete),
-          [self, execution, reusable] { return std::make_shared<NativeConnectionStream>(self, execution, reusable); },
-          {.executor = self->runtime_->application.get_executor(), .lane = self->native_lane_.second});
+      handler(std::move(request), reply,
+              [self, reusable] { return std::make_shared<NativeConnectionStream>(self, reusable); },
+              {.executor = self->runtime_->application.get_executor(), .lane = self->native_lane_.second});
     } catch (...) {
-      self->PostTerminalResponse(execution, std::current_exception(), {});
+      reply->Cancel();
+      if (reply->Claim()) {
+        self->PostTerminalResponse({});
+      }
     }
   }
 
@@ -547,6 +551,10 @@ class Connection final : public std::enable_shared_from_this<Connection> {
     if (exception) {
       (void)execution->Cancel();
     }
+    PostTerminalResponse(std::move(response));
+  }
+
+  void PostTerminalResponse(TerminalResponse response) {
     asio::post(loop_.context, [self = shared_from_this(), response = std::move(response)]() mutable {
       self->WriteTerminalResponse(std::move(response));
     });
@@ -556,6 +564,7 @@ class Connection final : public std::enable_shared_from_this<Connection> {
     runtime_->pending.fetch_sub(1, std::memory_order_relaxed);
     --loop_.pending;
     execution_.reset();
+    native_reply_.reset();
     if (close || closed_) {
       Close();
     } else {
@@ -596,7 +605,7 @@ class Connection final : public std::enable_shared_from_this<Connection> {
   void WriteTerminalBytes(TerminalResponse response) {
     Queue(std::move(response.bytes),
           [self = shared_from_this(), close = response.close](const core::Result<void>& result) {
-            if (result.ok()) {
+            if (result.ok() && self->execution_) {
               (void)self->execution_->TryComplete(engine::RequestCompletion::kSucceeded);
             }
             self->FinishRequest(close || !result.ok());
@@ -710,6 +719,7 @@ class Connection final : public std::enable_shared_from_this<Connection> {
   std::deque<Output> output_;
   Output active_output_;
   std::shared_ptr<engine::RequestExecution> execution_;
+  std::shared_ptr<http_runtime::NativeHttpReply> native_reply_;
   std::shared_ptr<StreamGate> active_stream_;
   const std::size_t max_output_bytes_;
   std::mutex write_mutex_;
@@ -774,19 +784,16 @@ void NativeConnectionStream::Finish(std::string error_event) {
     chunk = ChunkOwned(std::move(error_event));
   }
   connection_->PostTerminalResponse(
-      execution_, {}, {.bytes = std::string(kFinalChunk), .close = close_, .preceding_chunk = std::move(chunk)});
+      {.bytes = std::string(kFinalChunk), .close = close_, .preceding_chunk = std::move(chunk)});
 }
 
 void NativeConnectionStream::FinishEmpty(HttpServerResponse response) {
   auto head = connection_->EncodeResponse(response, reusable_, true);
   connection_->PostTerminalResponse(
-      execution_, {},
       {.bytes = std::string(kFinalChunk), .close = head.close, .preceding_chunk = std::move(head.bytes)});
 }
 
-void NativeConnectionStream::Abort() {
-  connection_->PostTerminalResponse(execution_, std::make_exception_ptr(std::runtime_error(std::string(kStopped))), {});
-}
+void NativeConnectionStream::Abort() { connection_->PostTerminalResponse({}); }
 
 }  // namespace
 

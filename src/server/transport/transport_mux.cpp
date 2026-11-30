@@ -25,6 +25,21 @@ bool IsTenantExtendedAgentCardPath(std::string_view path) {
   return !tenant.empty() && tenant.find('/') == std::string_view::npos;
 }
 
+template <typename Handler>
+auto WithNormalizedTarget(const HttpServerRequest& request, std::string_view path, const Handler& handler) {
+  const std::string_view target = request.target;
+  const auto query = target.find('?');
+  if (target.substr(0, query) == path) {
+    return handler(request);
+  }
+  auto routed = request;
+  routed.target.assign(path);
+  if (query != std::string_view::npos) {
+    routed.target.append(target.substr(query));
+  }
+  return handler(routed);
+}
+
 }  // namespace
 
 TransportMux::TransportMux() : TransportMux(Options{}) {}
@@ -98,9 +113,7 @@ core::Result<HttpServerResponse> TransportMux::RouteRequest(const HttpServerRequ
   for (const auto& registered : routes_) {
     const auto& route = registered.route;
     if (route.matcher(request.method, normalized_path)) {
-      HttpServerRequest normalized_request = request;
-      normalized_request.target = NormalizeTargetForHandler(request.target);
-      return route.handler(normalized_request);
+      return WithNormalizedTarget(request, normalized_path, route.handler);
     }
     if (route.matcher("*", normalized_path)) {
       path_matched = true;
@@ -124,12 +137,10 @@ core::Result<PreparedResponse<HttpServerResponse>> TransportMux::PrepareRequest(
   for (const auto& registered : routes_) {
     const auto& route = registered.route;
     if (route.matcher(request.method, normalized_path)) {
-      auto normalized = request;
-      normalized.target = NormalizeTargetForHandler(request.target);
       if (registered.prepare) {
-        return registered.prepare(normalized);
+        return WithNormalizedTarget(request, normalized_path, registered.prepare);
       }
-      auto response = route.handler(normalized);
+      auto response = WithNormalizedTarget(request, normalized_path, route.handler);
       if (!response.ok()) {
         return response.error();
       }
@@ -153,11 +164,7 @@ core::Result<PreparedResponse<HttpServerResponse>> TransportMux::PrepareRequest(
 const TransportMux::RouteMiss& TransportMux::last_route_miss() const noexcept { return last_route_miss_; }
 
 std::string TransportMux::NormalizePath(std::string_view path) const {
-  std::string normalized(path);
-  const auto query_start = normalized.find('?');
-  if (query_start != std::string::npos) {
-    normalized = normalized.substr(0, query_start);
-  }
+  std::string normalized(path.substr(0, path.find('?')));
   if (normalized.empty()) {
     normalized = "/";
   }
@@ -175,17 +182,6 @@ std::string TransportMux::NormalizePath(std::string_view path) const {
     normalized = options_.default_path;
   }
   return normalized;
-}
-
-std::string TransportMux::NormalizeTargetForHandler(std::string_view target) const {
-  const auto query_start = target.find('?');
-  std::string normalized_path = NormalizePath(target);
-  if (query_start == std::string_view::npos) {
-    return normalized_path;
-  }
-  std::string normalized_target = normalized_path;
-  normalized_target.append(target.substr(query_start));
-  return normalized_target;
 }
 
 HttpServerResponse TransportMux::BuildDefaultNotFound(const RouteMiss& miss) {

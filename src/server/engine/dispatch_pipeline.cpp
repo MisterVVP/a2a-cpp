@@ -118,10 +118,14 @@ std::optional<core::Result<DispatchResponse>> DispatchSession::Handle() const {
 
 void DispatchSession::Project(core::Result<DispatchResponse>& result) const {
   RestorePrincipal(context_, principal_);
+  Project(result, context_);
+}
+
+void DispatchSession::Project(core::Result<DispatchResponse>& result, const RequestContext& context) const {
   if (pipeline_.security != nullptr && result.ok()) {
-    auto authorized = pipeline_.security->AuthorizeResponse(result.value(), context_);
+    auto authorized = pipeline_.security->AuthorizeResponse(result.value(), context);
     if (authorized.ok()) {
-      authorized = pipeline_.security->ProtectStream(request_, context_, result.value());
+      authorized = pipeline_.security->ProtectStream(request_, context, result.value());
     }
     if (!authorized.ok()) {
       result = authorized.error();

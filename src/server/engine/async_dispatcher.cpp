@@ -10,6 +10,7 @@
 #include <boost/asio/error.hpp>
 #include <boost/asio/executor_work_guard.hpp>
 #include <boost/asio/post.hpp>
+#include <boost/asio/recycling_allocator.hpp>
 #include <boost/asio/strand.hpp>
 #include <boost/system/system_error.hpp>
 #include <deque>
@@ -19,6 +20,7 @@
 #include <stop_token>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "a2a/server/required_extensions_validator.h"
@@ -88,12 +90,12 @@ class CheckedStream final : public AsyncServerStreamSession {
  public:
   CheckedStream(std::shared_ptr<AsyncServerStreamSession> sink, std::shared_ptr<RequestExecution> source,
                 std::shared_ptr<const DispatchSecurity> security, std::shared_ptr<const AdmissionCounts> admission,
-                const RequestContext& context, const DispatchRequest& request)
+                RequestExecutionContext context, const DispatchRequest& request)
       : sink_(std::move(sink)),
         source_(std::move(source)),
         security_(std::move(security)),
         admission_(std::move(admission)),
-        context_(security_ != nullptr ? context : RequestContext{}) {
+        context_(std::move(context)) {
     if (const auto* get = std::get_if<lf::a2a::v1::GetTaskRequest>(&request.payload)) {
       task_id_ = get->id();
     } else if (const auto* send = std::get_if<lf::a2a::v1::SendMessageRequest>(&request.payload)) {
@@ -161,11 +163,10 @@ class CheckedStream final : public AsyncServerStreamSession {
     if (auto failed = Failure(); failed.has_value()) {
       return failed.value();
     }
-    const auto view = source_->Context();
-    if (view.Deadline().has_value()) {
+    if (context_.Deadline().has_value()) {
       (void)source_->ExpireDeadline();
     }
-    const auto outcome = view.Outcome();
+    const auto outcome = context_.Outcome();
     return outcome == RequestOutcome::kPending ? core::Result<void>{} : Reject(CancellationError(outcome));
   }
 
@@ -174,7 +175,7 @@ class CheckedStream final : public AsyncServerStreamSession {
     if (!ready.ok() || security_ == nullptr) {
       return ready;
     }
-    auto authorized = security_->AuthorizeStreamEvent(event, context_, task_id_);
+    auto authorized = security_->AuthorizeStreamEvent(event, context_.Metadata(), task_id_);
     return authorized.ok() ? authorized : Reject(authorized.error());
   }
 
@@ -192,7 +193,7 @@ class CheckedStream final : public AsyncServerStreamSession {
   const std::shared_ptr<RequestExecution> source_;
   const std::shared_ptr<const DispatchSecurity> security_;
   const std::shared_ptr<const AdmissionCounts> admission_;
-  const RequestContext context_;
+  const RequestExecutionContext context_;
   std::string task_id_;
   std::atomic_bool writing_ = false;
   bool wrote_event_ = false;
@@ -248,21 +249,54 @@ struct AsyncDispatcher::State final {
       }
     };
 
+    static void PostShutdown(const std::shared_ptr<Call>& call) {
+      boost::asio::post(call->worker, [call] { call->ObserveShutdown(true); });
+    }
+
+    struct NotifyShutdown final {
+      std::weak_ptr<Call> call;
+      void operator()() const {
+        if (const auto active = call.lock()) {
+          PostShutdown(active);
+        }
+      }
+    };
+
+    using Execution = std::variant<RequestExecution, std::shared_ptr<RequestExecution>>;
+
+    static Execution MakeExecution(RequestContext metadata, std::optional<RequestExecution::Clock::time_point> deadline,
+                                   bool inline_execution) {
+      if (inline_execution) {
+        return Execution(std::in_place_type<RequestExecution>, std::move(metadata), deadline);
+      }
+      return std::make_shared<RequestExecution>(std::move(metadata), deadline);
+    }
+
+    static std::shared_ptr<RequestExecution> Handle(const std::shared_ptr<Call>& call) {
+      if (auto* local = std::get_if<RequestExecution>(&call->execution)) {
+        return {call, local};
+      }
+      return std::get<std::shared_ptr<RequestExecution>>(call->execution);
+    }
+
     Call(boost::asio::any_io_executor worker, Lane& lane, const std::shared_ptr<AdmissionCounts>& counts,
          PendingAdmission& pending, DispatchRequest request, RequestContext metadata, TransportCompletion completion,
-         std::optional<RequestExecution::Clock::time_point> deadline, std::shared_ptr<const DispatchPipeline> pipeline,
-         std::shared_ptr<AsyncServerStreamSession> stream)
+         std::optional<RequestExecution::Clock::time_point> deadline, const DispatchPipeline& pipeline,
+         std::shared_ptr<AsyncServerStreamSession> stream, bool inline_execution)
         : worker(std::move(worker)),
           lane(lane),
           admission(counts, pending),
           request(std::move(request)),
-          context(HasDispatchHooks(*pipeline) || this->request.operation == DispatcherOperation::kGetExtendedAgentCard
+          context(HasDispatchHooks(pipeline) || this->request.operation == DispatcherOperation::kGetExtendedAgentCard
                       ? metadata
                       : RequestContext{}),
-          source(std::make_shared<RequestExecution>(std::move(metadata), deadline)),
+          execution(MakeExecution(std::move(metadata), deadline, inline_execution)),
+          source(inline_execution ? std::get<RequestExecution>(execution)
+                                  : *std::get<std::shared_ptr<RequestExecution>>(execution)),
+          view(source.Context()),
           completion(std::move(completion)),
-          pipeline(std::move(pipeline)),
-          session(*this->pipeline, this->request, context),
+          pipeline(pipeline),
+          session(this->pipeline, this->request, context),
           stream(std::move(stream)) {}
 
     void Stopped() {
@@ -271,40 +305,40 @@ struct AsyncDispatcher::State final {
       }
       cancellation.emit(boost::asio::cancellation_type::terminal);
       if (started) {
-        Finish(CancellationError(source->Context().Outcome()));
+        Finish(CancellationError(view.Outcome()));
       }
     }
 
-    static boost::asio::awaitable<void> Run(std::shared_ptr<State> state, std::shared_ptr<Call> call) {
-      call->started = true;
-      auto view = call->source->Context();
+    boost::asio::awaitable<void> Run(State& state) {
+      started = true;
       core::Result<DispatchResponse> response = core::Error::Internal({});
       try {
-        const auto valid = state->extensions.Validate(view.Metadata().client_headers);
+        const auto valid = state.extensions.Validate(view.Metadata().client_headers);
         if (!valid.ok()) {
           response = valid.error();
         } else {
-          const auto before = call->session.Before();
+          const auto before = session.Before();
           if (view.Deadline().has_value()) {
-            (void)call->source->ExpireDeadline();
+            (void)source.ExpireDeadline();
           }
-          call->ObserveShutdown(state->closed.load());
+          ObserveShutdown(state.closed.load());
           if (!before.ok()) {
             response = before.error();
           } else if (const auto outcome = view.Outcome(); outcome != RequestOutcome::kPending) {
             response = CancellationError(outcome);
-          } else if (auto handled = call->session.Handle()) {
+          } else if (auto handled = session.Handle()) {
             response = std::move(*handled);
           } else {
-            if (HasDispatchHooks(*call->pipeline)) {
-              view = view.WithMetadata(call->context);
+            if (HasDispatchHooks(pipeline)) {
+              view = view.WithMetadata(pipeline.interceptors.empty() ? std::move(context) : context);
             }
-            const auto prepared = call->session.Prepare();
-            if (call->stream != nullptr) {
-              response = co_await call->RunStream(*state->executor, view);
+            application_started = true;
+            const auto prepared = session.Prepare();
+            if (stream != nullptr) {
+              response = co_await RunStream(*state.executor);
             } else {
-              response = co_await RouteDispatch(*state->executor, prepared.has_value() ? *prepared : call->request,
-                                                view, CoroutineDispatchResult{});
+              response = co_await RouteDispatch(*state.executor, prepared.has_value() ? *prepared : request, view,
+                                                CoroutineDispatchResult{});
             }
           }
         }
@@ -312,13 +346,12 @@ struct AsyncDispatcher::State final {
         response = CoroutineError(std::current_exception());
       }
 
-      call->Finish(std::move(response));
+      Finish(std::move(response));
     }
 
-    boost::asio::awaitable<core::Result<DispatchResponse>> RunStream(CoroutineAgentExecutor& application,
-                                                                     RequestExecutionContext view) {
-      auto checked =
-          std::make_shared<CheckedStream>(stream, source, pipeline->security, admission.counts(), context, request);
+    boost::asio::awaitable<core::Result<DispatchResponse>> RunStream(CoroutineAgentExecutor& application) {
+      auto checked = std::make_shared<CheckedStream>(stream, std::get<std::shared_ptr<RequestExecution>>(execution),
+                                                     pipeline.security, admission.counts(), view, request);
       core::Result<DispatchResponse> result = core::Error::Validation(kMissingStream);
       if (request.operation == DispatcherOperation::kSendStreamingMessage) {
         result = co_await RoutePayload<lf::a2a::v1::SendMessageRequest>(
@@ -341,7 +374,7 @@ struct AsyncDispatcher::State final {
 
     void ObserveShutdown(bool closed) {
       if (closed) {
-        (void)source->Cancel(RequestCancellationReason::kServerShutdown);
+        (void)source.Cancel(RequestCancellationReason::kServerShutdown);
       }
     }
 
@@ -350,15 +383,21 @@ struct AsyncDispatcher::State final {
         return;
       }
       finished = true;
+      shutdown_observer.reset();
       try {
-        if (source->Context().Outcome() == RequestOutcome::kPending) {
-          session.Project(response);
+        if (view.Outcome() == RequestOutcome::kPending) {
+          if (pipeline.interceptors.empty() && application_started) {
+            session.Project(response, view.Metadata());
+          } else {
+            session.Project(response);
+          }
         }
       } catch (...) {
         response = CoroutineError(std::current_exception());
       }
-      if (!source->TryComplete(response.ok() ? RequestCompletion::kSucceeded : RequestCompletion::kFailed)) {
-        response = CancellationError(source->Context().Outcome());
+      const auto now = view.Deadline() ? RequestExecution::Clock::now() : RequestExecution::Clock::time_point{};
+      if (!source.TryComplete(response.ok() ? RequestCompletion::kSucceeded : RequestCompletion::kFailed, now)) {
+        response = CancellationError(view.Outcome());
       }
       session.After(response, InterceptorExceptionPolicy::kContain);
       if (const auto state = owner.lock()) {
@@ -368,7 +407,7 @@ struct AsyncDispatcher::State final {
       admission.ReleaseActive();
       auto deliver = std::move(completion);
       try {
-        deliver(std::move(response), source->Context());
+        deliver(std::move(response), source.Context());
       } catch (...) {
         return;
       }
@@ -379,14 +418,18 @@ struct AsyncDispatcher::State final {
     AdmissionReservation admission;
     DispatchRequest request;
     RequestContext context;
-    std::shared_ptr<RequestExecution> source;
+    Execution execution;
+    RequestExecution& source;
+    RequestExecutionContext view;
     TransportCompletion completion;
-    const std::shared_ptr<const DispatchPipeline> pipeline;
+    const DispatchPipeline& pipeline;
     DispatchSession session;
     const std::shared_ptr<AsyncServerStreamSession> stream;
     std::weak_ptr<State> owner;
     boost::asio::cancellation_signal cancellation;
     std::optional<std::stop_callback<NotifyStop>> observer;
+    std::optional<std::stop_callback<NotifyShutdown>> shutdown_observer;
+    bool application_started = false;
     bool started = false;
     bool finished = false;
   };
@@ -396,12 +439,12 @@ struct AsyncDispatcher::State final {
       : executor(std::move(application)),
         capacity(options.max_in_flight),
         max_pending(options.max_pending),
-        pipeline(std::make_shared<const DispatchPipeline>(DispatchPipeline{
+        pipeline{
             .security = options.security_policy != nullptr
                             ? std::make_shared<DispatchSecurity>(std::move(options.security_policy), options.task_store)
                             : nullptr,
             .interceptors = std::move(options.interceptors),
-            .agent_card_provider = std::move(options.agent_card_provider)})),
+            .agent_card_provider = std::move(options.agent_card_provider)},
         extensions(std::move(options.required_extensions)) {
     lanes.emplace_back(std::move(scheduler));
   }
@@ -422,20 +465,25 @@ struct AsyncDispatcher::State final {
     return PendingAdmission(admission.get());
   }
 
-  static void Start(const std::shared_ptr<Call>& call, const std::shared_ptr<State>& state) {
-    boost::asio::co_spawn(
-        call->worker, Call::Run(state, call),
-        boost::asio::bind_cancellation_slot(call->cancellation.slot(), [call](const std::exception_ptr& exception) {
-          if (exception) {
-            call->Finish(CoroutineError(exception));
-          }
-          call->observer.reset();
-        }));
+  static void Start(const std::shared_ptr<Call>& call, const std::shared_ptr<State>& state,
+                    std::stop_token transport_shutdown) {
+    call->ObserveShutdown(transport_shutdown.stop_requested());
+    boost::asio::co_spawn(call->worker, call->Run(*state),
+                          boost::asio::bind_cancellation_slot(call->cancellation.slot(),
+                                                              [state, call](const std::exception_ptr& exception) {
+                                                                if (exception) {
+                                                                  call->Finish(CoroutineError(exception));
+                                                                }
+                                                                call->observer.reset();
+                                                              }));
     if (call->finished) {
       return;
     }
+    if (transport_shutdown.stop_possible()) {
+      call->shutdown_observer.emplace(std::move(transport_shutdown), Call::NotifyShutdown{.call = call});
+    }
     call->owner = state;
-    call->observer.emplace(call->source->Context().StopToken(), Call::NotifyStop{.call = call});
+    call->observer.emplace(call->view.StopToken(), Call::NotifyStop{.call = call});
     {
       std::lock_guard lock(call->lane.mutex);
       if (!state->closed.load()) {
@@ -458,8 +506,7 @@ struct AsyncDispatcher::State final {
       }
     }
     for (const auto& call : active) {
-      boost::asio::post(call->worker,
-                        [call] { (void)call->source->Cancel(RequestCancellationReason::kServerShutdown); });
+      Call::PostShutdown(call);
     }
   }
 
@@ -469,7 +516,7 @@ struct AsyncDispatcher::State final {
   const std::size_t capacity;
   const std::size_t max_pending;
   const std::shared_ptr<AdmissionCounts> admission = std::make_shared<AdmissionCounts>();
-  const std::shared_ptr<const DispatchPipeline> pipeline;
+  const DispatchPipeline pipeline;
   RequiredExtensionsValidator extensions;
   std::mutex admission_mutex;
   std::atomic_bool closed = false;
@@ -535,7 +582,7 @@ core::Result<std::shared_ptr<RequestExecution>> AsyncDispatcher::DispatchImpl(
     DispatchRequest request, RequestContext metadata, TransportCompletion completion,
     std::optional<RequestExecution::Clock::time_point> deadline, std::shared_ptr<AsyncServerStreamSession> stream,
     std::optional<std::size_t> ingress_lane,
-    const std::function<void(const std::shared_ptr<RequestExecution>&)>& admitted) {
+    const std::function<void(const std::shared_ptr<RequestExecution>&)>& admitted, std::stop_token transport_shutdown) {
   if (!completion) {
     return core::Error::Validation(kMissingCompletion);
   }
@@ -552,19 +599,23 @@ core::Result<std::shared_ptr<RequestExecution>> AsyncDispatcher::DispatchImpl(
   }
   auto worker =
       state->worker_affine ? lane.worker : boost::asio::any_io_executor(boost::asio::make_strand(lane.worker));
-  auto call = std::make_shared<State::Call>(std::move(worker), lane, state->admission, reserved.value(),
-                                            std::move(request), std::move(metadata), std::move(completion), deadline,
-                                            state->pipeline, std::move(stream));
-  call->source->SetLane(index);
+  const bool inline_execution = admitted && !stream;
+  auto call = std::allocate_shared<State::Call>(boost::asio::recycling_allocator<State::Call>{}, std::move(worker),
+                                                lane, state->admission, reserved.value(), std::move(request),
+                                                std::move(metadata), std::move(completion), deadline, state->pipeline,
+                                                std::move(stream), inline_execution);
+  auto handle = State::Call::Handle(call);
+  handle->SetLane(index);
   if (admitted) {
-    admitted(call->source);
+    admitted(handle);
   }
-  auto start = [state, call] { State::Start(call, state); };
   if (ingress_lane) {
-    start();
+    State::Start(call, state, std::move(transport_shutdown));
   } else {
-    boost::asio::post(call->worker, std::move(start));
+    boost::asio::post(call->worker, [state, call, transport_shutdown = std::move(transport_shutdown)]() mutable {
+      State::Start(call, state, std::move(transport_shutdown));
+    });
   }
-  return call->source;
+  return handle;
 }
 }  // namespace a2a::server::engine

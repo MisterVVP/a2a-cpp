@@ -612,6 +612,31 @@ TEST(AsyncDispatcherTest, SecuritySeesFullHistoryAndAuthenticatedPrincipalBefore
   EXPECT_EQ(std::get<lf::a2a::v1::Task>(result.value().payload()).history_size(), kHistoryLimit);
 }
 
+TEST(AsyncDispatcherTest, RetainedAuthorizedViewKeepsMetadataAfterTransportCompletion) {
+  auto executor = std::make_shared<FakeExecutor>();
+  InMemoryTaskStore store;
+  ASSERT_TRUE(store.CreateOrUpdate(MakeTask()).ok());
+  AsyncDispatcherOptions options;
+  options.security_policy = std::make_shared<AllowPolicy>();
+  options.task_store = &store;
+  boost::asio::thread_pool runtime(kWorkerCount);
+  AsyncDispatcher dispatcher(executor, runtime.get_executor(), options);
+  FakeTransport transport;
+  RequestContext ingress;
+  ingress.request_id = kRequestId;
+  const auto accepted = transport.Send(dispatcher, GetTaskRequest(), std::move(ingress));
+  ASSERT_TRUE(accepted.ok());
+  ASSERT_TRUE(transport.Receive().ok());
+  const auto observed = executor->last_context;
+  if (!observed.has_value()) {
+    ADD_FAILURE() << kMissingContext;
+    return;
+  }
+  EXPECT_EQ(observed->Metadata().principal, kPrincipal);
+  EXPECT_EQ(observed->Metadata().request_id, kRequestId);
+  EXPECT_TRUE(accepted.value()->Context().Metadata().principal.empty());
+}
+
 class BatchExecutor final : public FakeExecutor {
  public:
   explicit BatchExecutor(std::size_t expected) : started(static_cast<std::ptrdiff_t>(expected)) {}
