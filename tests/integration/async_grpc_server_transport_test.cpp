@@ -266,6 +266,21 @@ TEST(AsyncGrpcTest, ListValidationAndProjectionUseSharedConversion) {
   EXPECT_EQ(server.Stub().ListTasks(&context, request, &response).error_code(), ::grpc::StatusCode::INVALID_ARGUMENT);
   EXPECT_EQ(backend->WorkerCount(), 0);
 }
+TEST(AsyncGrpcTest, ListTasksDeliversTheCompletedPage) {
+  const auto backend = std::make_shared<UnaryBackend>();
+  UnaryGrpcServer server(backend);
+  ::grpc::ClientContext context;
+  PrepareGrpcClient(context);
+  lf::a2a::v1::ListTasksRequest request;
+  lf::a2a::v1::ListTasksResponse response;
+
+  const auto status = server.Stub().ListTasks(&context, request, &response);
+  ASSERT_TRUE(status.ok()) << status.error_message();
+  ASSERT_EQ(response.tasks_size(), 1);
+  EXPECT_EQ(response.tasks(0).id(), kAsyncTaskId);
+  EXPECT_EQ(response.page_size(), 1);
+  EXPECT_EQ(response.total_size(), 1);
+}
 TEST(AsyncGrpcTest, ManyPendingRequestsUseFixedApplicationWorkers) {
   auto backend = std::make_shared<UnaryBackend>(true);
   AsyncDispatcherOptions options;

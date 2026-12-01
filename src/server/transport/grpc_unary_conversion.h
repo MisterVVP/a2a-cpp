@@ -42,8 +42,8 @@ template <typename Response>
 [[nodiscard]] ::grpc::Status WriteGrpcUnaryResponse(DispatchResponse& dispatch, Response& response,
                                                     std::string_view mismatch) {
   if constexpr (std::is_same_v<Response, lf::a2a::v1::ListTasksResponse>) {
-    if (const auto* list = std::get_if<ListTasksResponse>(&dispatch.payload())) {
-      WriteGrpcListTasksResponse(*list, response);
+    if (auto* list = std::get_if<ListTasksResponse>(&dispatch.payload())) {
+      WriteGrpcListTasksResponse(std::move(*list), response);
       return ::grpc::Status::OK;
     }
   } else if constexpr (std::is_same_v<Response, google::protobuf::Empty>) {
