@@ -32,7 +32,6 @@ struct ScopeState;
 class Operation : public std::enable_shared_from_this<Operation>, private NonCopyableOrMovable {
  public:
   virtual ~Operation() = default;
-  virtual void Fail(Error error) = 0;
   void Cancel(Error error);
   void RegisterCancellation(const std::function<void()>& cancel);
   [[nodiscard]] bool IsActive() const;
@@ -44,11 +43,12 @@ class Operation : public std::enable_shared_from_this<Operation>, private NonCop
   void Dispatch(std::function<void()> callback, CompletionDelivery delivery);
 
  private:
+  virtual void DispatchCancellation(Error error) = 0;
+  enum class State { kActive, kCompleted, kCancelled };
   mutable std::mutex mutex_;
   mutable std::condition_variable finished_;
   std::function<void()> cancel_;
-  bool active_ = true;
-  bool cancelled_ = false;
+  State state_ = State::kActive;
   bool callback_finished_ = false;
 };
 
@@ -58,13 +58,16 @@ class TypedOperation final : public Operation {
   explicit TypedOperation(Completion<T> callback) : callback_(std::move(callback)) {}
   void Complete(Result<T> result, CompletionDelivery delivery = CompletionDelivery::kDeferred) {
     if (Claim()) {
-      Dispatch([callback = std::move(callback_), result = std::move(result)]() mutable { callback(std::move(result)); },
-               delivery);
+      DispatchResult(std::move(result), delivery);
     }
   }
-  void Fail(Error error) override { Complete(std::move(error)); }
 
  private:
+  void DispatchCancellation(Error error) override { DispatchResult(std::move(error), CompletionDelivery::kDeferred); }
+  void DispatchResult(Result<T> result, CompletionDelivery delivery) {
+    Dispatch([callback = std::move(callback_), result = std::move(result)]() mutable { callback(std::move(result)); },
+             delivery);
+  }
   Completion<T> callback_;
 };
 }  // namespace async_detail

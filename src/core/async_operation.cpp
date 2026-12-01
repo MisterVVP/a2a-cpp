@@ -3,7 +3,6 @@
 
 #include "a2a/core/async_operation.h"
 
-#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <deque>
@@ -72,7 +71,7 @@ class CompletionRuntime final : private NonCopyableOrMovable {
     const auto now = Clock::now();
     const auto maximum = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::time_point::max() - now);
     const auto expires =
-        timeout >= maximum ? Clock::time_point::max() : now + std::max(timeout, std::chrono::milliseconds::zero());
+        timeout <= std::chrono::milliseconds::zero() || timeout >= maximum ? Clock::time_point::max() : now + timeout;
     auto deadline = deadlines_.emplace(expires, operation);
     try {
       operations_.emplace(operation.get(), deadline);
@@ -195,10 +194,10 @@ struct ScopeState final {
 
 bool Operation::Claim() {
   std::lock_guard lock(mutex_);
-  if (!active_) {
+  if (state_ != State::kActive) {
     return false;
   }
-  active_ = false;
+  state_ = State::kCompleted;
   cancel_ = {};
   return true;
 }
@@ -229,14 +228,13 @@ void Operation::Cancel(Error error) {
   std::function<void()> cancel;
   {
     std::lock_guard lock(mutex_);
-    if (!active_ || cancelled_) {
+    if (state_ != State::kActive) {
       return;
     }
-    cancelled_ = true;
+    state_ = State::kCancelled;
     cancel = std::move(cancel_);
   }
-  // Fail competes with successful completion through the same once-only claim.
-  Fail(std::move(error));
+  DispatchCancellation(std::move(error));
   if (cancel) {
     InvokeCallback(cancel);
   }
@@ -245,8 +243,8 @@ void Operation::RegisterCancellation(const std::function<void()>& cancel) {
   bool invoke = false;
   {
     std::lock_guard lock(mutex_);
-    invoke = cancelled_;
-    if (active_ && !invoke) {
+    invoke = state_ == State::kCancelled;
+    if (state_ == State::kActive) {
       cancel_ = cancel;
     }
   }
@@ -256,7 +254,7 @@ void Operation::RegisterCancellation(const std::function<void()>& cancel) {
 }
 bool Operation::IsActive() const {
   std::lock_guard lock(mutex_);
-  return active_;
+  return state_ == State::kActive;
 }
 void Operation::Wait() const {
   if (IsCallbackThread()) {
