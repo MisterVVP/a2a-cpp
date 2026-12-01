@@ -42,6 +42,7 @@ static_assert(!std::is_copy_constructible_v<core::AsyncScope>);
 static_assert(!std::is_move_constructible_v<core::AsyncScope>);
 constexpr auto kWait = std::chrono::seconds(5);
 constexpr auto kTimeout = std::chrono::milliseconds(10);
+constexpr auto kNegativeDeadline = -std::chrono::milliseconds(1);
 constexpr auto kLongDeadline = kWait * 2;
 constexpr auto kRemovalDeadline = std::chrono::seconds(1);
 constexpr auto kRemainingDeadline = kRemovalDeadline * 2;
@@ -493,23 +494,54 @@ TEST(AsyncClientContractTest, CancellationPropagatesBeforeNetworkRegistration) {
   EXPECT_EQ(cancellations, 1);
 }
 
-TEST(AsyncClientContractTest, NonpositiveDeadlineSkipsTransportInitiation) {
+void ExpectGetTaskDeadline(std::future<core::Result<lf::a2a::v1::Task>>& future) {
+  ASSERT_EQ(future.wait_for(kWait), std::future_status::ready);
+  const auto response = future.get();
+  ASSERT_FALSE(response.ok());
+  EXPECT_EQ(response.error().protocol_code(), kDeadline);
+}
+
+void ExpectExpiredCallSkipsTransport(std::chrono::milliseconds timeout) {
+  const auto caller = std::this_thread::get_id();
+  std::promise<core::Result<lf::a2a::v1::Task>> result;
+  auto future = result.get_future();
+  std::atomic<int> callbacks{0};
   auto transport = std::make_unique<FakeTransport>();
   auto* fake = transport.get();
   fake->async->hold = true;
   client::A2AClient client(std::move(transport));
-  std::promise<core::Result<lf::a2a::v1::Task>> result;
-  auto future = result.get_future();
   client::CallOptions options;
-  options.timeout = std::chrono::milliseconds::zero();
-  auto started = client.Async().GetTask({}, [&](auto value) { result.set_value(std::move(value)); }, options);
+  options.timeout = timeout;
+  auto started = client.Async().GetTask(
+      {},
+      [&](auto value) {
+        ExpectBackgroundCallback(caller);
+        ++callbacks;
+        result.set_value(std::move(value));
+      },
+      options);
   ASSERT_TRUE(started.ok());
-  ASSERT_EQ(future.wait_for(kWait), std::future_status::ready);
-  auto response = future.get();
-  ASSERT_FALSE(response.ok());
-  EXPECT_EQ(response.error().protocol_code(), kDeadline);
+  EXPECT_FALSE(started.value().IsActive());
+  started.value().Cancel();
+  ExpectGetTaskDeadline(future);
+  if (::testing::Test::HasFatalFailure()) {
+    return;
+  }
   EXPECT_FALSE(fake->async->pending.has_value());
   started.value().Wait();
+  EXPECT_EQ(callbacks.load(), 1);
+}
+
+TEST(AsyncClientContractTest, NonpositiveDeadlineSkipsTransportInitiation) {
+  for (std::size_t index = 0; index < kDeadlineBatch; ++index) {
+    ASSERT_NO_FATAL_FAILURE(ExpectExpiredCallSkipsTransport(std::chrono::milliseconds::zero()));
+  }
+}
+
+TEST(AsyncClientContractTest, NegativeDeadlineSkipsTransportInitiation) {
+  for (std::size_t index = 0; index < kDeadlineBatch; ++index) {
+    ASSERT_NO_FATAL_FAILURE(ExpectExpiredCallSkipsTransport(kNegativeDeadline));
+  }
 }
 
 TEST(AsyncClientContractTest, DeadlineWinsAgainstLateTransportResult) {
@@ -534,32 +566,55 @@ TEST(AsyncClientContractTest, DeadlineWinsAgainstLateTransportResult) {
   started.value().Wait();
 }
 
+void ExpectCancellationMatchesCompletion(const std::optional<core::Result<int>>& response, int cancellations) {
+  if (!response.has_value()) {
+    ADD_FAILURE() << kFailure;
+    return;
+  }
+  if (response->ok()) {
+    EXPECT_EQ(response->value(), kCompletedValue);
+  } else {
+    EXPECT_EQ(response->error().protocol_code(), kCancelled);
+  }
+  const int expected_cancellations = response->ok() ? 0 : 1;
+  EXPECT_EQ(cancellations, expected_cancellations);
+}
+
+void RaceCompletionCancelAndShutdown() {
+  std::atomic<int> calls{0};
+  std::optional<core::Result<int>> response;
+  std::atomic<int> cancellations{0};
+  core::AsyncScope scope;
+  auto token = scope.Start<int>(
+      [&](auto result) {
+        if (++calls == 1) {
+          response = std::move(result);
+        }
+      },
+      kWait);
+  ASSERT_TRUE(token.ok());
+  token.value().RegisterCancellation([&] { ++cancellations; });
+  std::barrier gate(kRaceParticipants);
+  std::thread complete([&] {
+    gate.arrive_and_wait();
+    token.value().Complete(kCompletedValue);
+  });
+  std::thread cancel([&] {
+    gate.arrive_and_wait();
+    token.value().handle().Cancel();
+  });
+  gate.arrive_and_wait();
+  scope.Shutdown();
+  complete.join();
+  cancel.join();
+  token.value().handle().Wait();
+  EXPECT_EQ(calls.load(), 1);
+  ExpectCancellationMatchesCompletion(response, cancellations.load());
+}
+
 TEST(AsyncClientContractTest, CompletionCancelAndShutdownRaceOnce) {
   for (int index = 0; index < kRaceCount; ++index) {
-    core::AsyncScope scope;
-    std::atomic<int> calls{0};
-    auto token = scope.Start<int>(
-        [&](auto result) {
-          (void)result;
-          ++calls;
-        },
-        kWait);
-    ASSERT_TRUE(token.ok());
-    std::barrier gate(kRaceParticipants);
-    std::thread complete([&] {
-      gate.arrive_and_wait();
-      token.value().Complete(1);
-    });
-    std::thread cancel([&] {
-      gate.arrive_and_wait();
-      token.value().handle().Cancel();
-    });
-    gate.arrive_and_wait();
-    scope.Shutdown();
-    complete.join();
-    cancel.join();
-    token.value().handle().Wait();
-    EXPECT_EQ(calls.load(), 1);
+    ASSERT_NO_FATAL_FAILURE(RaceCompletionCancelAndShutdown());
   }
 }
 
