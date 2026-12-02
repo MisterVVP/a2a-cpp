@@ -29,6 +29,8 @@ C4096 on gRPC, HTTP/JSON, and JSON-RPC with the in-memory store. Each
 transport, workload, server mode, and repetition gets a fresh SUT. Use
 `--transports`, `--scenarios`, `--concurrency`, and `--repetitions` to select a
 smaller matrix from the 120 default coordinates.
+The existing CI performance matrix also runs the C2048 coordinates and uploads
+their reports under `scalability/` in `perf-artifacts-normal`.
 
 | Workload | Measurement |
 | --- | --- |
