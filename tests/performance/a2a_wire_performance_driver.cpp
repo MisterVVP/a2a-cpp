@@ -35,6 +35,8 @@
 #include "core/subscription_diagnostics.h"
 #endif
 #include "a2a_performance_driver.h"
+#include "core/async_operation_benchmark.h"
+#include "scalability_measurement.h"
 #include "sut/performance_sut_constants.h"
 #include "sut/tck_sut.h"
 
@@ -50,6 +52,29 @@ constexpr std::chrono::milliseconds kWireStreamWaitTimeout{5000};
 constexpr int kFocusedListConfigCount = 3;
 constexpr std::string_view kSyncClient = "sync";
 constexpr std::string_view kAsyncClient = "async";
+constexpr std::string_view kScalabilityClient = "scalability";
+constexpr std::string_view kShardSizeFlag = "--client-shard-size";
+constexpr std::string_view kScalabilityFixture = "scalability-seed";
+constexpr std::string_view kScalabilityWarmup = "scalability-warmup";
+constexpr std::string_view kScalabilityMeasured = "scalability-measured";
+constexpr auto kScalabilityCallTimeout = std::chrono::seconds(30);
+constexpr double kMaxScalabilitySeconds = 3600;
+constexpr int kMaxScalabilityConcurrency = 65536;
+constexpr std::size_t kAsyncOperationSlotsPerLane = 4;
+constexpr int kMaxClientShardSize = 512;
+constexpr int kDefaultClientShardSize = 64;
+constexpr auto kScalabilityOptionsError = "invalid wire scalability options";
+constexpr std::string_view kCompletedInWindowField = "completed_in_window";
+constexpr std::string_view kPeakOutstandingField = "peak_outstanding_requests";
+constexpr std::string_view kMeanEstablishedField = "mean_established_subscriptions";
+constexpr std::string_view kOverloadErrorsField = "overload_errors";
+constexpr std::string_view kClientErrorsField = "client_errors";
+constexpr std::string_view kResourceErrorsField = "resource_errors";
+constexpr std::string_view kDeadlineErrorsField = "deadline_errors";
+constexpr std::string_view kOtherErrorsField = "other_errors";
+constexpr std::string_view kWarmupErrorsField = "warmup_errors";
+constexpr auto kRequestLimitReachedField = "request_limit_reached";
+constexpr auto kFixtureFailedField = "fixture_failed";
 constexpr std::string_view kObserverClient = "observer";
 constexpr std::string_view kMeanOutstandingField = "mean_outstanding_requests";
 constexpr std::string_view kClientExecutionModeField = "client_execution_mode";
@@ -157,6 +182,7 @@ struct WireOptions final {
   int stream_hold_ms = 0;
   std::vector<std::string> scenarios;
   std::string fixed_task_id;
+  int client_shard_size = kDefaultClientShardSize;
 };
 
 std::string HttpEndpoint(const WireOptions& options, std::string_view path) {
@@ -209,7 +235,13 @@ a2a::client::CallOptions MakeCallOptions() {
 std::unique_ptr<a2a::client::A2AClient> MakeClient(const WireOptions& options) {
   a2a::client::ResolvedInterface resolved = MakeResolvedInterface(options);
   if (options.transport == kGrpcTransport) {
-    auto channel = grpc::CreateChannel(resolved.url, grpc::InsecureChannelCredentials());
+    grpc::ChannelArguments arguments;
+    if (options.client_mode == kScalabilityClient) {
+      arguments.SetInt(GRPC_ARG_USE_LOCAL_SUBCHANNEL_POOL, 1);
+    }
+    auto channel = options.client_mode == kScalabilityClient
+                       ? grpc::CreateCustomChannel(resolved.url, grpc::InsecureChannelCredentials(), arguments)
+                       : grpc::CreateChannel(resolved.url, grpc::InsecureChannelCredentials());
     return std::make_unique<a2a::client::A2AClient>(
         std::make_unique<a2a::client::GrpcTransport>(std::move(resolved), std::move(channel)));
   }
@@ -842,6 +874,67 @@ ScenarioResult RunWireScenario(const WireOptions& options, const std::string& sc
   return result;
 }
 
+ScalabilityResult RunScalabilityWire(const WireOptions& options, std::string_view scenario) {
+  const int shards = (options.concurrency + options.client_shard_size - 1) / options.client_shard_size;
+  const auto clients = MakeMeasuredClients(options, shards);
+  auto call_options = MakeCallOptions();
+  const auto hold = std::chrono::milliseconds(options.stream_hold_ms);
+  call_options.timeout = kScalabilityCallTimeout;
+  if (scenario == kScenarioLongLivedSubscription) {
+    call_options.timeout =
+        kScalabilityCallTimeout + hold +
+        std::chrono::ceil<std::chrono::milliseconds>(std::chrono::duration<double>(options.duration_seconds));
+  }
+  std::string task_id;
+  if (scenario != kScenarioSendStreamingMessageFiniteStream) {
+    task_id = SeedTask(clients.front().get(), kScalabilityFixture, call_options);
+    if (task_id.empty()) {
+      ScalabilityResult failed;
+      failed.result.scenario = scenario;
+      failed.fixture_failed = true;
+      return failed;
+    }
+  }
+  ScalabilityMeasurementOptions settings{.scenario = scenario,
+                                         .task_id = task_id,
+                                         .concurrency = options.concurrency,
+                                         .requests = options.requests,
+                                         .duration = std::chrono::duration<double>(options.warmup_seconds),
+                                         .stream_hold = hold,
+                                         .message_prefix = kScalabilityWarmup};
+  if (scenario == kScenarioLongLivedSubscription) {
+    settings.scenario = kScenarioGetTaskExistingTask;
+  }
+  const auto warmup_errors =
+      options.warmup_seconds > 0.0 ? MeasureScalability(settings, clients, call_options).result.errors : 0;
+  settings.scenario = scenario;
+  settings.duration = std::chrono::duration<double>(options.duration_seconds);
+  settings.message_prefix = kScalabilityMeasured;
+  auto result = MeasureScalability(settings, clients, call_options);
+  result.warmup_errors = warmup_errors;
+  return result;
+}
+
+bool IsScalabilityScenario(std::string_view scenario) {
+  return scenario == kScenarioGetTaskExistingTask || scenario == kScenarioGetTaskSuspended ||
+         scenario == kScenarioSendStreamingMessageFiniteStream || scenario == kScenarioLongLivedSubscription;
+}
+
+bool ValidateScalabilityOptions(const WireOptions& options) {
+  const bool valid_scenario = options.scenarios.size() == 1 && IsScalabilityScenario(options.scenarios.front());
+  const bool valid_duration = options.duration_seconds > 0.0 && options.duration_seconds <= kMaxScalabilitySeconds &&
+                              options.warmup_seconds >= 0.0 && options.warmup_seconds <= kMaxScalabilitySeconds;
+  const bool valid_clients = options.client_shard_size > 0 && options.client_shard_size <= kMaxClientShardSize &&
+                             options.concurrency > 0 && options.concurrency <= kMaxScalabilityConcurrency;
+  const bool valid_budget = options.requests == 0 || options.requests >= options.concurrency;
+  const bool valid = valid_scenario && valid_duration && valid_clients && valid_budget && options.port > 0 &&
+                     options.fixed_task_id.empty() && options.stream_hold_ms > 0;
+  if (!valid) {
+    std::cerr << kScalabilityOptionsError << '\n';
+  }
+  return valid;
+}
+
 bool IsPushConfigWireScenario(std::string_view scenario) {
   return scenario == kScenarioPushConfigCreate || scenario == kScenarioPushConfigGet ||
          scenario == kScenarioPushConfigList || scenario == kScenarioPushConfigDelete;
@@ -872,6 +965,9 @@ bool ParseScenarios(std::string_view value, WireOptions* options) {
 }
 
 bool ValidateOptions(const WireOptions& options) {
+  if (options.client_mode == kScalabilityClient) {
+    return ValidateScalabilityOptions(options);
+  }
   if (!options.fixed_task_id.empty() &&
       (options.scenarios.size() != 1 || options.scenarios.front() != kScenarioGetTaskExistingTask)) {
     std::cerr << kFixedTaskIdFlag << " requires an explicit GetTask_ExistingTask scenario\n";
@@ -917,6 +1013,8 @@ bool ParseArgs(int argc, char** argv, WireOptions* options) {
       options->warmup_seconds = std::atof(raw_value);
     } else if (arg == "--duration-seconds") {
       options->duration_seconds = std::atof(raw_value);
+    } else if (arg == kShardSizeFlag) {
+      options->client_shard_size = std::atoi(raw_value);
     } else if (arg == kFixedTaskIdFlag) {
       options->fixed_task_id = value;
     } else if (arg == "--scenarios") {
@@ -981,8 +1079,11 @@ google::protobuf::Struct BuildResultObject(const WireOptions& options, const Sce
   PopulateCommonResultFields(&object, result.scenario, options.transport, options.store_backend, options.concurrency,
                              result);
   SetIntegerField(&object, "configured_requests", options.requests);
-  SetStringField(&object, kClientExecutionModeField,
-                 IsStreamingWireScenario(result.scenario) ? kObserverClient : std::string_view(options.client_mode));
+  auto client_mode = IsStreamingWireScenario(result.scenario) ? kObserverClient : std::string_view(options.client_mode);
+  if (options.client_mode == kScalabilityClient) {
+    client_mode = kAsyncClient;
+  }
+  SetStringField(&object, kClientExecutionModeField, client_mode);
   SetIntegerField(&object, "stream_hold_ms", options.stream_hold_ms);
   const int history_depth = ScenarioHistoryDepth(result.scenario);
   if (history_depth > 0) {
@@ -1036,6 +1137,32 @@ void WriteResultJson(const WireOptions& options, const ScenarioResult& result, b
   std::cout << "  " << (json.ok() ? json.value() : "{}");
 }
 
+void WriteScalabilityJson(const WireOptions& options) {
+  a2a::core::async_detail::IncreaseOperationCapacityForBenchmark(static_cast<std::size_t>(options.concurrency) *
+                                                                 kAsyncOperationSlotsPerLane);
+  const auto measurements = RunScalabilityWire(options, options.scenarios.front());
+  auto object = BuildResultObject(options, measurements.result
+#if defined(A2A_ENABLE_SUBSCRIPTION_DIAGNOSTICS)
+                                  ,
+                                  a2a::core::subscription_diagnostics::TakeSnapshot()
+#endif
+  );
+  SetIntegerField(&object, kCompletedInWindowField, measurements.completed_in_window);
+  SetIntegerField(&object, kPeakOutstandingField, measurements.peak_outstanding);
+  SetNumberField(&object, kMeanOutstandingField, measurements.mean_outstanding);
+  SetNumberField(&object, kMeanEstablishedField, measurements.mean_established);
+  SetIntegerField(&object, kOverloadErrorsField, measurements.overload_errors);
+  SetIntegerField(&object, kClientErrorsField, measurements.client_errors);
+  SetIntegerField(&object, kResourceErrorsField, measurements.resource_errors);
+  SetIntegerField(&object, kDeadlineErrorsField, measurements.deadline_errors);
+  SetIntegerField(&object, kOtherErrorsField, measurements.other_errors);
+  SetIntegerField(&object, kWarmupErrorsField, measurements.warmup_errors);
+  (*object.mutable_fields())[kRequestLimitReachedField].set_bool_value(measurements.request_limit_reached);
+  (*object.mutable_fields())[kFixtureFailedField].set_bool_value(measurements.fixture_failed);
+  const auto json = a2a::core::MessageToJson(object);
+  std::cout << "[\n  " << (json.ok() ? json.value() : "{}") << "\n]\n";
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1048,6 +1175,10 @@ int main(int argc, char** argv) {
       (options.store_backend != kInMemoryStore && options.store_backend != kPostgresStore)) {
     std::cerr << "unsupported transport or store backend\n";
     return kUsageExitCode;
+  }
+  if (options.client_mode == kScalabilityClient) {
+    WriteScalabilityJson(options);
+    return 0;
   }
   std::cout << "[\n";
   bool first = true;

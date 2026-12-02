@@ -1118,6 +1118,7 @@ add_executable(a2a_performance_driver
 add_executable(a2a_wire_performance_driver
   performance/a2a_performance_common.cpp
   performance/a2a_wire_performance_driver.cpp
+  performance/scalability_measurement.cpp
 )
 
 target_include_directories(a2a_performance_driver
@@ -1129,6 +1130,7 @@ target_include_directories(a2a_wire_performance_driver
   PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/support
+    ${PROJECT_SOURCE_DIR}/src
 )
 
 target_link_libraries(a2a_performance_driver
@@ -1142,7 +1144,6 @@ if(A2A_ENABLE_SUBSCRIPTION_DIAGNOSTICS)
   target_link_libraries(a2a_wire_performance_driver
     PRIVATE a2a_client_diagnostics a2a_core_diagnostics a2a::proto_generated
   )
-  target_include_directories(a2a_wire_performance_driver PRIVATE ${PROJECT_SOURCE_DIR}/src)
   target_compile_definitions(a2a_wire_performance_driver PRIVATE A2A_ENABLE_SUBSCRIPTION_DIAGNOSTICS=1)
 else()
   target_link_libraries(a2a_wire_performance_driver

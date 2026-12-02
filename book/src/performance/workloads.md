@@ -17,6 +17,72 @@ The runner writes:
 - `perf-artifacts/results.csv`
 - `perf-artifacts/summary.md`
 
+### Optional server scalability profile
+
+```bash
+./scripts/run_performance_tests.sh --profile scalability
+```
+
+The profile runs wire tests against both server modes using the same SDK
+callback client for each coordinate. It covers C256, C512, C1024, C2048, and
+C4096 on gRPC, HTTP/JSON, and JSON-RPC with the in-memory store. Each
+transport, workload, server mode, and repetition gets a fresh SUT. Use
+`--transports`, `--scenarios`, `--concurrency`, and `--repetitions` to select a
+smaller matrix from the 120 default coordinates.
+
+| Workload | Measurement |
+| --- | --- |
+| `GetTask_ExistingTask` | Repeated reads of a seeded task |
+| `GetTask_Suspended` | The async application awaits an Asio timer while the sync application sleeps for the same `--suspended-ms` interval (50 ms by default) |
+| `SendStreamingMessage_FiniteStream` | Repeated streams measured through terminal delivery |
+| `SubscribeToTask_LongLived` | A cohort subscribes to one seeded task and holds through the measurement window and for at least `--stream-hold-ms` after the first event (5,000 ms by default) |
+
+The default measurement window is 15 seconds. The driver refills unary and
+finite-stream lanes through the window, then drains outstanding requests.
+Their throughput counts successful completions inside the window. Subscription
+throughput counts subscriptions established in the window that survived their
+hold, divided by the window duration. The report also shows mean established
+subscriptions and first-event latency. Subscription warmup performs unary reads
+of the seeded task so that warmup streams do not consume server capacity during
+measurement. Request totals include errors and the drain. Latency percentiles
+use successful operations. CPU, peak RSS, and sampled thread counts use the
+whole driver invocation, including fixture setup, warmup, and drain.
+
+`--http-connection-limit` and `--http-pending-limit` apply to both HTTP servers.
+`--dispatcher-admission-limit` and `--dispatcher-pending-limit` apply to the
+async dispatcher across transports. All four default to twice the largest
+selected concurrency, capped at 65,536. HTTP connection caps apply to sockets.
+For gRPC, the client multiplexes RPCs over independent channels. The driver
+assigns up to `--client-shard-size` lanes (64 by default) to each SDK client.
+The profile gives the client completion runtime extra slots for nested HTTP
+operations and callback cleanup. The SDK and other benchmarks retain their
+default capacity.
+The profile raises the soft descriptor limit to the estimated budget where the
+hard limit permits, then records both figures. A descriptor preflight failure
+is reported for the affected coordinate. Requests default to a duration-only
+budget (`--requests 0`). A positive cap must cover the largest concurrency, and
+hitting it early marks the row incomplete.
+
+Reports include time-weighted mean and peak client-side outstanding requests,
+all measured failure counts, and each server and client resource sample summary.
+A client-side outstanding request may still be queued before transmission. The
+supplemental subscription count tracks streams that delivered a first event.
+Signals distinguish HTTP 429/503 and explicit dispatcher rejections, client
+submission failures, deadline errors, resource evidence, and insufficient
+observed concurrency. A row is incomplete when mean outstanding work falls
+below 90% of the target or mean established subscriptions fall below 90% for
+the subscription workload. For unary and finite streams, saturation hints use
+a throughput plateau and rising p95 across adjacent healthy coordinates.
+Process CPU utilization helps attribute possible saturation to the server or
+client. These hints describe evidence observed on the benchmark host.
+
+Every selected coordinate is retained in JSON, CSV, and Markdown, including
+startup failures, overloads, and incomplete measurements. An incomplete row
+has no paired throughput ratio. The profile exits with status 2 when it produces
+any failed or incomplete rows. Consult the recorded SUT log for process and
+transport failures. Choose a host with enough sockets, threads, and memory for
+the entire matrix when measuring server capacity.
+
 ### Subscription terminal phase diagnostics
 
 Subscription attribution is compiled out of normal SDK builds. Enable runtime

@@ -39,6 +39,133 @@ def load_runner_module():
 
 
 class PerformanceRunnerTest(unittest.TestCase):
+    def test_scalability_profile_uses_duration_and_capacity_headroom(self):
+        runner = load_runner_module()
+        with mock.patch.dict(os.environ, {}, clear=True):
+            config = runner.parse_args(["--profile", "scalability"])
+            self.assertEqual(config.concurrency_levels, (256, 512, 1024, 2048, 4096))
+            self.assertEqual(config.server_modes, ("sync", "async"))
+            self.assertEqual(config.client_modes, ("async",))
+            self.assertEqual(config.requests, 0)
+            self.assertEqual(config.scalability.http_connection_limit, 8192)
+            self.assertGreater(config.duration_seconds, 0)
+            with self.assertRaisesRegex(ValueError, "at least the largest concurrency"):
+                runner.parse_args(["--profile", "scalability", "--requests", "1000"])
+
+    def test_scalability_preserves_failed_coordinate(self):
+        runner = load_runner_module()
+        config = runner.parse_args(["--profile", "scalability", "--concurrency", "256"])
+        with mock.patch.object(runner, "fd_capacity", return_value=(512, 640)), \
+             mock.patch.object(runner, "SutProcess") as sut:
+            row = runner.run_scalability_coordinate(config, Path("driver"), "http_json", 256,
+                                                    runner.SCALABILITY_SUSPENDED, 1)
+        sut.assert_not_called()
+        self.assertEqual(row["scalability_status"], "incomplete")
+        self.assertIn("resource_exhaustion", row["scalability_signals"])
+        self.assertIn("file descriptor limit", row["failure"])
+        self.assertEqual(row["operations"], 0)
+        self.assertFalse(runner.valid_comparison_result(row))
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX descriptor limits")
+    def test_scalability_raises_descriptor_limit_for_http(self):
+        runner = load_runner_module()
+        with mock.patch.object(runner.resource, "getrlimit", side_effect=[(1024, 16384), (8320, 16384)]), \
+             mock.patch.object(runner.resource, "setrlimit") as raise_limit:
+            self.assertEqual(runner.fd_capacity(4096, "http_json", 64), (8320, 8320))
+        raise_limit.assert_called_once_with(runner.resource.RLIMIT_NOFILE, (8320, 16384))
+
+    def test_scalability_attributes_plateau_and_client_shortfall(self):
+        runner = load_runner_module()
+        config = runner.parse_args(["--profile", "scalability"])
+        coordinate = {"scenario": runner.SCALABILITY_SUSPENDED, "transport": "grpc", "server_execution_mode": "sync",
+                      "repetition": 1, "scalability_status": "ok", "resource_window_seconds": 10.0}
+        rows = [
+            dict(coordinate, concurrency=256, throughput_ops_per_sec=100, latency_ms={"p95": 10},
+                 server_cpu_seconds=5, client_cpu_seconds=4, scalability_signals=[]),
+            dict(coordinate, concurrency=512, throughput_ops_per_sec=104, latency_ms={"p95": 20},
+                 server_cpu_seconds=10, client_cpu_seconds=4, scalability_signals=[]),
+            dict(coordinate, concurrency=1024, throughput_ops_per_sec=106, latency_ms={"p95": 28},
+                 server_cpu_seconds=8, client_cpu_seconds=10, scalability_status="incomplete",
+                 scalability_signals=["concurrency_shortfall"]),
+        ]
+        with mock.patch.object(runner, "cpu_assignment", return_value=(0,)), \
+             mock.patch.object(runner, "cpu_quota", return_value="max 100000"):
+            runner.mark_scalability_bottlenecks(config, rows)
+        self.assertEqual(rows[1]["scalability_signals"], ["server_saturation"])
+        self.assertEqual(rows[2]["scalability_signals"], ["concurrency_shortfall", "client_bottleneck"])
+
+    def test_scalability_continues_after_server_startup_failure(self):
+        runner = load_runner_module()
+        config = runner.parse_args(["--profile", "scalability", "--transports", "grpc", "--concurrency", "256",
+                                    "--scenarios", runner.SCALABILITY_SUSPENDED])
+        with mock.patch.object(runner, "fd_capacity", return_value=(4096, 640)), \
+             mock.patch.object(runner, "SutProcess", side_effect=ValueError("server startup failed")), \
+             mock.patch.object(runner, "ensure_executable", return_value=Path("driver")), \
+             mock.patch.object(runner, "write_reports") as reports:
+            status = runner.run_scalability_profile(config)
+        self.assertEqual(status, 2)
+        rows = reports.call_args.args[0]
+        self.assertEqual([row["server_execution_mode"] for row in rows], ["sync", "async"])
+        self.assertTrue(all("coordinate_failed" in row["scalability_signals"] for row in rows))
+
+    @unittest.skipUnless(os.environ.get("A2A_PERF_TEST_ASIO") == "1", "requires Asio performance build")
+    def test_scalability_wire_holds_subscriptions_and_reports_capacity(self):
+        runner = load_runner_module()
+        scenarios = (runner.SCALABILITY_SUSPENDED, runner.SCALABILITY_SUBSCRIPTIONS)
+        with tempfile.TemporaryDirectory() as directory:
+            subprocess.run([str(RUNNER), "--profile", "scalability", "--transports", "http_json",
+                            "--scenarios", ",".join(scenarios), "--concurrency", "4", "--duration-seconds", "0.8",
+                            "--warmup-seconds", "0.1", "--stream-hold-ms", "100", "--report-dir", directory],
+                           cwd=ROOT, check=True, capture_output=True, text=True)
+            results = json.loads((Path(directory) / "results.json").read_text())["results"]
+            with (Path(directory) / "results.csv").open() as csv_file:
+                csv_rows = list(csv.DictReader(csv_file))
+            self.assertEqual(len(csv_rows), 4)
+        self.assertEqual({(row["scenario"], row["server_execution_mode"]) for row in results},
+                         {(scenario, mode) for scenario in scenarios for mode in COMPARISON_MODES})
+        for row in results:
+            self.assertEqual(row["client_execution_mode"], "async")
+            self.assertEqual(row["peak_outstanding_requests"], 4)
+            self.assertGreater(row["mean_outstanding_requests"], 3.6)
+            self.assertGreater(row["completed_in_window"], 0)
+            if row["scenario"] == runner.SCALABILITY_SUBSCRIPTIONS:
+                self.assertEqual(row["operations"], 4)
+                self.assertGreater(row["mean_established_subscriptions"], 3.6)
+                self.assertGreaterEqual(row["latency_ms"]["p50"], 100)
+                self.assertGreater(row["first_event_latency_ms"]["p99"], 0)
+
+    @unittest.skipUnless(os.environ.get("A2A_PERF_TEST_ASIO") == "1", "requires Asio performance build")
+    def test_scalability_wire_counts_finite_stream_completions_in_window(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = subprocess.run([str(RUNNER), "--profile", "scalability", "--transports", "grpc",
+                                  "--scenarios", "SendStreamingMessage_FiniteStream", "--concurrency", "4",
+                                  "--duration-seconds", "0.3", "--warmup-seconds", "0", "--report-dir", directory],
+                                 cwd=ROOT, capture_output=True, text=True)
+            self.assertIn(run.returncode, (0, 2), run.stderr)
+            results = json.loads((Path(directory) / "results.json").read_text())["results"]
+        self.assertEqual({row["server_execution_mode"] for row in results}, set(COMPARISON_MODES))
+        for row in results:
+            self.assertEqual(row["operations"], row["success"])
+            self.assertGreater(row["completed_in_window"], 0)
+            self.assertAlmostEqual(row["throughput_ops_per_sec"], row["completed_in_window"] / 0.3)
+            self.assertGreater(row["stream_completion_latency_ms"]["p99"], 0)
+
+    @unittest.skipUnless(os.environ.get("A2A_PERF_TEST_ASIO") == "1", "requires Asio performance build")
+    def test_scalability_wire_keeps_overload_errors_for_both_modes(self):
+        runner = load_runner_module()
+        with tempfile.TemporaryDirectory() as directory:
+            run = subprocess.run([str(RUNNER), "--profile", "scalability", "--transports", "http_json",
+                                  "--scenarios", runner.SCALABILITY_SUSPENDED, "--concurrency", "4",
+                                  "--http-pending-limit", "1", "--duration-seconds", "0.5", "--warmup-seconds", "0",
+                                  "--report-dir", directory], cwd=ROOT, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 2, run.stderr)
+            results = json.loads((Path(directory) / "results.json").read_text())["results"]
+        self.assertEqual({row["server_execution_mode"] for row in results}, set(COMPARISON_MODES))
+        for row in results:
+            self.assertGreater(row["overload_errors"], 0)
+            self.assertEqual(row["operations"], row["success"] + row["errors"])
+            self.assertIn("graceful_overload", row["scalability_signals"])
+
     @unittest.skipUnless(os.environ.get("A2A_PERF_TEST_ASIO") == "1", "requires Asio performance SUT")
     def test_four_client_server_combinations_with_warmup(self):
         runner = load_runner_module()

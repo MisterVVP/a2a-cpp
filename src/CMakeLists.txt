@@ -45,6 +45,9 @@ set(A2A_CORE_SOURCES
   core/string_utils.cpp
   core/version.cpp
 )
+if(A2A_ENABLE_TESTING)
+  set_property(SOURCE core/async_operation.cpp APPEND PROPERTY COMPILE_DEFINITIONS A2A_ENABLE_BENCHMARK_SUPPORT=1)
+endif()
 add_library(a2a_core STATIC ${A2A_CORE_SOURCES})
 add_library(a2a::core ALIAS a2a_core)
 set_target_properties(a2a_core PROPERTIES EXPORT_NAME core)

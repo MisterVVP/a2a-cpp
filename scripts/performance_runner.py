@@ -22,7 +22,7 @@ import subprocess
 import threading
 import time
 import sys
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -87,6 +87,28 @@ POSTGRES_TAIL_C1_PROFILE = "postgres-tail-c1"
 POSTGRES_WRITE_PROFILE = "postgres-write"
 POSTGRES_TAIL_PROFILES = (POSTGRES_TAIL_PROFILE, POSTGRES_TAIL_C1_PROFILE)
 POSTGRES_PROFILES = (*POSTGRES_TAIL_PROFILES, POSTGRES_WRITE_PROFILE)
+SCALABILITY_PROFILE = "scalability"
+SCALABILITY_CONCURRENCY = (256, 512, 1024, 2048, 4096)
+SCALABILITY_SUSPENDED = "GetTask_Suspended"
+SCALABILITY_SUBSCRIPTIONS = "SubscribeToTask_LongLived"
+SCALABILITY_SCENARIOS = ("GetTask_ExistingTask", SCALABILITY_SUSPENDED,
+                         "SendStreamingMessage_FiniteStream", SCALABILITY_SUBSCRIPTIONS)
+SCALABILITY_MAX_LIMIT = 65536
+SCALABILITY_DEFAULT_DURATION = 15.0
+SCALABILITY_DEFAULT_HOLD_MS = 5000
+SCALABILITY_MIN_UTILIZATION = 0.9
+SCALABILITY_MAX_RATE_GROWTH = 1.1
+SCALABILITY_MIN_LATENCY_GROWTH = 1.2
+SCALABILITY_RESOURCE_MESSAGES = ("too many open files", "cannot allocate memory", "out of memory",
+                                 "resource temporarily unavailable", "could not start a connection thread",
+                                 "cannot assign requested address", "pthread_create failed", "std::bad_alloc")
+SCALABILITY_ROW_FIELDS = ("scalability_status", "scalability_signals", "failure", "sut_log",
+                          "mean_outstanding_requests", "peak_outstanding_requests", "mean_established_subscriptions",
+                          "completed_in_window", "overload_errors", "client_errors", "resource_errors",
+                          "deadline_errors", "other_errors", "warmup_errors", "request_limit_reached", "fixture_failed",
+                          "fd_soft_limit", "fd_required", "client_shard_size", "suspended_ms", "http_connection_limit",
+                          "http_pending_limit", "dispatcher_admission_limit", "dispatcher_pending_limit",
+                          "first_event_p99_ms")
 POSTGRES_WRITE_SCENARIOS = (
     TASK_CREATION_SCENARIO,
     "SendMessage_FollowUpExistingTask",
@@ -189,6 +211,26 @@ POSTGRES_PUSH_ORDER_INDEX = "idx_a2a_push_configs_created_sequence"
 
 
 @dataclass(frozen=True)
+class ScalabilitySettings:
+    http_connection_limit: int
+    http_pending_limit: int
+    dispatcher_admission_limit: int
+    dispatcher_pending_limit: int
+    client_shard_size: int
+    suspended_ms: int
+
+    def sut_environment(self, scenario: str) -> dict[str, str]:
+        return {
+            "A2A_PERF_HTTP_CONNECTION_LIMIT": str(self.http_connection_limit),
+            "A2A_PERF_HTTP_PENDING_LIMIT": str(self.http_pending_limit),
+            "A2A_PERF_SYNC_HTTP_PENDING_LIMIT": str(self.http_pending_limit),
+            "A2A_PERF_DISPATCHER_ADMISSION_LIMIT": str(self.dispatcher_admission_limit),
+            "A2A_PERF_DISPATCHER_PENDING_LIMIT": str(self.dispatcher_pending_limit),
+            "A2A_PERF_GET_TASK_DELAY_MS": str(self.suspended_ms if scenario == SCALABILITY_SUSPENDED else 0),
+        }
+
+
+@dataclass(frozen=True)
 class RunnerConfig:
     profile: str | None
     transports: tuple[str, ...]
@@ -210,6 +252,7 @@ class RunnerConfig:
     client_modes: tuple[str, ...] = ("sync",)
     client_mode: str = "sync"
     stream_hold_ms: int = 0
+    scalability: ScalabilitySettings | None = None
 
 
 def cpu_quota() -> str | None:
@@ -558,7 +601,9 @@ def postgres_schema_name(transport: str, concurrency: int, port: int) -> str:
 
 class SutProcess:
     def __init__(self, config: RunnerConfig, store_backend: str, port: int, transport: str,
-                 concurrency: int, postgres_pool_size: int) -> None:
+                 concurrency: int, postgres_pool_size: int,
+                 env_overrides: dict[str, str] | None = None) -> None:
+        self.env_overrides = env_overrides or {}
         self.host = "127.0.0.1"
         self.port = port
         self.grpc_port = port + 1
@@ -578,6 +623,7 @@ class SutProcess:
         env = os.environ.copy()
         env["A2A_TCK_STORE_BACKEND"] = self.store_backend
         env["A2A_PERF_SERVER_MODE"] = self.server_mode
+        env.update(self.env_overrides)
         if self.store_backend == "postgres":
             if "A2A_TCK_POSTGRES_DSN" not in env and "A2A_TEST_POSTGRES_DSN" in env:
                 env["A2A_TCK_POSTGRES_DSN"] = env["A2A_TEST_POSTGRES_DSN"]
@@ -656,7 +702,7 @@ def run_command_json(command: list[str], timeout_seconds: float, error_context: 
                      health_check: Callable[[], None] | None = None,
                      server_pid: int | None = None,
                      resources: dict[str, object] | None = None) -> list[dict[str, object]]:
-    child_cpu_before = resource.getrusage(resource.RUSAGE_CHILDREN) if resource is not None else None
+    child_cpu_before = resource.getrusage(resource.RUSAGE_CHILDREN) if resources is not None and resource is not None else None
     process = subprocess.Popen(
         command,
         cwd=Path(__file__).resolve().parents[1],
@@ -682,6 +728,16 @@ def run_command_json(command: list[str], timeout_seconds: float, error_context: 
                     resources[key] = max(0.0, value - first[metric])
                 else:
                     resources[key] = max(float(resources.get(key, 0)), value)
+    def finish_resources(measure_child_cpu: bool) -> None:
+        if resources is None:
+            return
+        sample_resources()
+        resources["resource_window_seconds"] = time.monotonic() - resource_started
+        if measure_child_cpu and resource is not None and child_cpu_before is not None:
+            usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+            resources["client_cpu_seconds"] = (usage.ru_utime + usage.ru_stime -
+                                                child_cpu_before.ru_utime - child_cpu_before.ru_stime)
+
     sample_resources()
     try:
         while True:
@@ -708,7 +764,9 @@ def run_command_json(command: list[str], timeout_seconds: float, error_context: 
         except subprocess.TimeoutExpired:
             process.kill()
             stdout, stderr = process.communicate()
-        if not isinstance(exc, subprocess.TimeoutExpired):
+        timed_out = isinstance(exc, subprocess.TimeoutExpired)
+        finish_resources(measure_child_cpu=timed_out)
+        if not timed_out:
             raise
         message = f"{error_context} timed out after {timeout_seconds:.0f}s"
         if stderr.strip():
@@ -716,17 +774,12 @@ def run_command_json(command: list[str], timeout_seconds: float, error_context: 
         if log_path is not None:
             message += f"; performance_sut logs:\n{read_tail(log_path)}"
         raise ValueError(message) from exc
+    finish_resources(measure_child_cpu=True)
     if process.returncode != 0:
-        raise ValueError(f"{error_context} failed: {stderr.strip()}")
+        raise ValueError(f"{error_context} failed (exit {process.returncode}): {stderr.strip()}")
     payload = json.loads(stdout)
     if not isinstance(payload, list):
         raise ValueError(f"{error_context} returned malformed output")
-    if resources is not None:
-        resources["resource_window_seconds"] = time.monotonic() - resource_started
-        if resource is not None and child_cpu_before is not None:
-            usage = resource.getrusage(resource.RUSAGE_CHILDREN)
-            resources["client_cpu_seconds"] = (usage.ru_utime + usage.ru_stime -
-                                                child_cpu_before.ru_utime - child_cpu_before.ru_stime)
     return payload
 
 
@@ -758,6 +811,21 @@ def run_driver(config: RunnerConfig, transport: str, store_backend: str, concurr
 
 
 
+def wire_command(config: RunnerConfig, wire_driver: Path, transport: str, store_backend: str,
+                 concurrency: int, sut: SutProcess, scenario: str) -> list[str]:
+    command = [
+        str(wire_driver), "--transport", transport, "--store-backend", store_backend,
+        "--host", sut.host, "--port", str(sut.port), "--requests", str(config.requests),
+        "--concurrency", str(concurrency), "--warmup-seconds", str(config.warmup_seconds),
+        "--duration-seconds", str(config.duration_seconds),
+        "--client-mode", "scalability" if getattr(config, "scalability", None) else getattr(config, "client_mode", "sync"),
+        "--stream-hold-ms", str(getattr(config, "stream_hold_ms", 0)), "--scenarios", scenario,
+    ]
+    if getattr(config, "scalability", None):
+        command.extend(("--client-shard-size", str(config.scalability.client_shard_size)))
+    return command
+
+
 def run_wire_scenarios(config: RunnerConfig, wire_driver: Path, transport: str, store_backend: str,
                        concurrency: int, postgres_pool_size: int, port: int,
                        scenarios: tuple[str, ...]) -> list[dict[str, object]]:
@@ -765,20 +833,7 @@ def run_wire_scenarios(config: RunnerConfig, wire_driver: Path, transport: str, 
         payload = []
         for scenario in scenarios:
             resources: dict[str, object] = {}
-            command = [
-                str(wire_driver),
-                "--transport", transport,
-                "--store-backend", store_backend,
-                "--host", sut.host,
-                "--port", str(sut.port),
-                "--requests", str(config.requests),
-                "--concurrency", str(concurrency),
-                "--warmup-seconds", str(config.warmup_seconds),
-                "--duration-seconds", str(config.duration_seconds),
-                "--client-mode", getattr(config, "client_mode", "sync"),
-                "--stream-hold-ms", str(getattr(config, "stream_hold_ms", 0)),
-                "--scenarios", scenario,
-            ]
+            command = wire_command(config, wire_driver, transport, store_backend, concurrency, sut, scenario)
             scenario_payload = run_command_json(
                 place_command(command, config, "client"), config.wire_driver_timeout_seconds,
                 f"wire performance driver for {transport}/{store_backend}/c{concurrency} scenario={scenario}",
@@ -953,28 +1008,90 @@ def env_or_default(name: str, default: str) -> str:
     return os.environ.get(name, default)
 
 
+def add_scalability_options(parser: argparse.ArgumentParser) -> None:
+    group = parser.add_argument_group("scalability profile")
+    group.add_argument("--http-connection-limit", type=int)
+    group.add_argument("--http-pending-limit", type=int)
+    group.add_argument("--dispatcher-admission-limit", type=int)
+    group.add_argument("--dispatcher-pending-limit", type=int)
+    group.add_argument("--client-shard-size", type=int, default=64)
+    group.add_argument("--suspended-ms", type=int, default=50)
+
+
+def parse_scalability_config(args: argparse.Namespace) -> RunnerConfig:
+    levels = (SCALABILITY_CONCURRENCY if args.concurrency is None else
+              parse_positive_int_csv(args.concurrency, "concurrency levels"))
+    if max(levels) > SCALABILITY_MAX_LIMIT:
+        raise ValueError(f"scalability concurrency levels must be at most {SCALABILITY_MAX_LIMIT}")
+    capacity = min(2 * max(levels), SCALABILITY_MAX_LIMIT)
+    limits = tuple(value if value is not None else int(os.environ.get(env_name, capacity)) for value, env_name in (
+        (args.http_connection_limit, "A2A_PERF_HTTP_CONNECTION_LIMIT"),
+        (args.http_pending_limit, "A2A_PERF_HTTP_PENDING_LIMIT"),
+        (args.dispatcher_admission_limit, "A2A_PERF_DISPATCHER_ADMISSION_LIMIT"),
+        (args.dispatcher_pending_limit, "A2A_PERF_DISPATCHER_PENDING_LIMIT")))
+    if not all(0 < limit <= SCALABILITY_MAX_LIMIT for limit in limits):
+        raise ValueError(f"scalability limits must be in [1, {SCALABILITY_MAX_LIMIT}]")
+    if not 1 <= args.client_shard_size <= 512 or not 1 <= args.suspended_ms <= 1000:
+        raise ValueError("scalability requires a client shard size of 1–512 and a suspension of 1–1000 ms")
+    duration = SCALABILITY_DEFAULT_DURATION if args.duration_seconds is None else args.duration_seconds
+    hold = SCALABILITY_DEFAULT_HOLD_MS if args.stream_hold_ms is None else args.stream_hold_ms
+    if not 0 < duration <= 3600 or not 0 <= args.warmup_seconds <= 3600 or not 0 < hold <= 600_000:
+        raise ValueError("scalability requires a positive duration and hold time within configured bounds")
+    requests = 0 if args.requests is None else args.requests
+    if requests != 0 and not max(levels) <= requests <= 2_147_483_647:
+        raise ValueError("scalability requests must be zero (duration-only) or at least the largest concurrency")
+    if (args.repetitions is not None and args.repetitions <= 0) or not args.wire_driver_timeout_seconds > 0:
+        raise ValueError("scalability repetitions and driver timeout must be positive")
+    if args.server_modes is not None and split_csv(args.server_modes, SERVER_MODES) != SERVER_MODES:
+        raise ValueError("scalability compares --server-modes sync,async")
+    if args.client_modes is not None and split_csv(args.client_modes, SERVER_MODES) != ("async",):
+        raise ValueError("scalability uses --client-modes async for both servers")
+    if args.store_backends is not None and split_csv(args.store_backends, STORE_BACKENDS) != ("inmemory",):
+        raise ValueError("scalability uses the in-memory store")
+    if subscription_diagnostics_requested():
+        raise ValueError("scalability requires subscription diagnostics disabled")
+    return RunnerConfig(
+        profile=SCALABILITY_PROFILE, transports=split_csv(args.transports, TRANSPORTS),
+        store_backends=("inmemory",), requests=requests, push_config_fanout=DEFAULT_PUSH_CONFIG_FANOUT,
+        concurrency_levels=levels, warmup_seconds=args.warmup_seconds, duration_seconds=duration,
+        report_dir=Path(args.report_dir), driver_timeout_seconds=args.driver_timeout_seconds,
+        wire_driver_timeout_seconds=args.wire_driver_timeout_seconds, repetitions=args.repetitions or 1,
+        scenarios=SCALABILITY_SCENARIOS if args.scenarios is None else split_csv(args.scenarios, SCALABILITY_SCENARIOS),
+        postgres_pool_sizes=(), server_modes=SERVER_MODES, client_modes=("async",), client_mode="async",
+        stream_hold_ms=hold, cpu_placement=args.cpu_placement,
+        scalability=ScalabilitySettings(*limits, client_shard_size=args.client_shard_size,
+                                        suspended_ms=args.suspended_ms),
+    )
+
+
 def parse_args(argv: list[str]) -> RunnerConfig:
     parser = argparse.ArgumentParser(description="Run report-only A2A performance scenarios.")
-    parser.add_argument("--profile", choices=POSTGRES_PROFILES)
-    parser.add_argument("--server-modes", default=env_or_default("A2A_PERF_SERVER_MODES", "sync"))
-    parser.add_argument("--client-modes", default=env_or_default("A2A_PERF_CLIENT_MODES", "sync"))
-    parser.add_argument("--stream-hold-ms", type=int, default=int(env_or_default("A2A_PERF_STREAM_HOLD_MS", "0")))
+    parser.add_argument("--profile", choices=(*POSTGRES_PROFILES, SCALABILITY_PROFILE))
+    parser.add_argument("--server-modes", default=os.environ.get("A2A_PERF_SERVER_MODES"))
+    parser.add_argument("--client-modes", default=os.environ.get("A2A_PERF_CLIENT_MODES"))
+    parser.add_argument("--stream-hold-ms", type=int, default=os.environ.get("A2A_PERF_STREAM_HOLD_MS"))
     parser.add_argument("--repetitions", type=int, default=os.environ.get("A2A_PERF_REPETITIONS"))
     parser.add_argument("--cpu-placement", choices=("auto", "shared"), default="auto")
     parser.add_argument("--transports", default=env_or_default("A2A_PERF_TRANSPORTS", ",".join(TRANSPORTS)))
-    parser.add_argument("--store-backends", default=env_or_default("A2A_PERF_STORE_BACKENDS", ",".join(STORE_BACKENDS)))
-    parser.add_argument("--requests", type=int, default=int(env_or_default("A2A_PERF_REQUESTS", str(DEFAULT_REQUESTS))))
+    parser.add_argument("--store-backends", default=os.environ.get("A2A_PERF_STORE_BACKENDS"))
+    parser.add_argument("--requests", type=int, default=os.environ.get("A2A_PERF_REQUESTS"))
     parser.add_argument("--concurrency", default=os.environ.get("A2A_PERF_CONCURRENCY"))
     parser.add_argument("--push-config-fanout", type=int,
                         default=int(env_or_default("A2A_PERF_PUSH_CONFIG_FANOUT", str(DEFAULT_PUSH_CONFIG_FANOUT))))
     parser.add_argument("--scenarios", default=os.environ.get("A2A_PERF_SCENARIOS"))
     parser.add_argument("--warmup-seconds", type=float, default=float(env_or_default("A2A_PERF_WARMUP_SECONDS", str(DEFAULT_WARMUP_SECONDS))))
-    parser.add_argument("--duration-seconds", type=float, default=float(env_or_default("A2A_PERF_DURATION_SECONDS", str(DEFAULT_DURATION_SECONDS))))
+    parser.add_argument("--duration-seconds", type=float, default=os.environ.get("A2A_PERF_DURATION_SECONDS"))
     parser.add_argument("--report-dir", default=env_or_default("A2A_PERF_REPORT_DIR", DEFAULT_REPORT_DIR))
     parser.add_argument("--postgres-pool-sizes", default=os.environ.get("A2A_PERF_POSTGRES_POOL_SIZES"))
     parser.add_argument("--driver-timeout-seconds", type=float, default=float(env_or_default("A2A_PERF_DRIVER_TIMEOUT_SECONDS", str(DEFAULT_DRIVER_TIMEOUT_SECONDS))))
     parser.add_argument("--wire-driver-timeout-seconds", type=float, default=float(env_or_default("A2A_PERF_WIRE_DRIVER_TIMEOUT_SECONDS", str(DEFAULT_WIRE_DRIVER_TIMEOUT_SECONDS))))
+    add_scalability_options(parser)
     args = parser.parse_args(argv)
+    if args.profile == SCALABILITY_PROFILE:
+        return parse_scalability_config(args)
+    args.requests = DEFAULT_REQUESTS if args.requests is None else args.requests
+    args.duration_seconds = DEFAULT_DURATION_SECONDS if args.duration_seconds is None else args.duration_seconds
+    args.stream_hold_ms = 0 if args.stream_hold_ms is None else args.stream_hold_ms
     if args.requests <= 0:
         raise ValueError("requests must be positive")
     if args.stream_hold_ms < 0:
@@ -987,8 +1104,8 @@ def parse_args(argv: list[str]) -> RunnerConfig:
         raise ValueError("driver timeouts must be positive")
     profile = args.profile
     is_postgres_profile = profile in POSTGRES_PROFILES
-    server_modes = split_csv(args.server_modes, SERVER_MODES)
-    client_modes = split_csv(args.client_modes, SERVER_MODES)
+    server_modes = split_csv("sync" if args.server_modes is None else args.server_modes, SERVER_MODES)
+    client_modes = split_csv("sync" if args.client_modes is None else args.client_modes, SERVER_MODES)
     if client_modes not in (("sync",), ("sync", "async")):
         raise ValueError("client modes must be sync or sync,async")
     if "async" in client_modes and (server_modes != ("sync", "async") or is_postgres_profile or subscription_diagnostics_requested()):
@@ -1026,7 +1143,8 @@ def parse_args(argv: list[str]) -> RunnerConfig:
     return RunnerConfig(
         profile=profile,
         transports=("grpc",) if is_postgres_profile else split_csv(args.transports, TRANSPORTS),
-        store_backends=("postgres",) if is_postgres_profile else split_csv(args.store_backends, STORE_BACKENDS),
+        store_backends=("postgres",) if is_postgres_profile else split_csv(
+            ",".join(STORE_BACKENDS) if args.store_backends is None else args.store_backends, STORE_BACKENDS),
         requests=DEFAULT_REQUESTS if is_postgres_profile else args.requests,
         push_config_fanout=args.push_config_fanout,
         concurrency_levels=concurrency_levels,
@@ -1091,6 +1209,9 @@ def write_reports(results: list[dict[str, object]], config: RunnerConfig,
                          if Path("/sys/fs/cgroup/memory.max").exists() else None),
         "resource_scope": "whole driver invocation including setup/warmup; Linux thread/RSS peaks sampled at 100ms",
     }
+    if getattr(config, "scalability", None):
+        metadata["profile"] = SCALABILITY_PROFILE
+        metadata["scalability_settings"] = asdict(config.scalability)
     payload: dict[str, object] = {"metadata": metadata, "results": results}
     if "async" in config.server_modes:
         payload["sync_async_comparisons"] = sync_async_comparisons(results, config.repetitions)
@@ -1123,6 +1244,8 @@ def write_csv(results: list[dict[str, object]], csv_path: Path) -> None:
     for phase in POSTGRES_DIAGNOSTIC_PHASES:
         fieldnames.extend((f"{phase}_p95_ms", f"{phase}_p99_ms", f"{phase}_max_ms",
                            f"{phase}_call_count", f"{phase}_calls_per_operation"))
+    if any("scalability_status" in result for result in results):
+        fieldnames.extend(SCALABILITY_ROW_FIELDS)
     with csv_path.open("w", encoding="utf-8", newline="") as csv_file:
         writer = csv.DictWriter(csv_file, fieldnames=fieldnames)
         writer.writeheader()
@@ -1161,6 +1284,10 @@ def write_csv(results: list[dict[str, object]], csv_path: Path) -> None:
                     f"{phase}_call_count": phase_call_counts.get(phase, 0),
                     f"{phase}_calls_per_operation": phase_calls_per_operation.get(phase, 0),
                 })
+            if "scalability_status" in result:
+                row.update({name: result.get(name) for name in SCALABILITY_ROW_FIELDS})
+                row["scalability_signals"] = ", ".join(result["scalability_signals"])
+                row["first_event_p99_ms"] = first_event_latency.get("p99")
             writer.writerow(row)
 
 
@@ -1371,6 +1498,43 @@ def append_streaming_latency_rollup(lines: list[str], results: list[dict[str, ob
     append_collapsible_end(lines)
 
 
+def append_scalability_markdown(lines: list[str], results: list[dict[str, object]]) -> None:
+    lines.extend([
+        "", "## Scalability measurements", "",
+        "Throughput counts successful completions inside the measurement window. Request counts and latency include drain.",
+        "Outstanding requests are measured from client submission to completion. Established subscriptions exclude setup.", "",
+        "| Scenario | Transport | Server | C | Rep | Status | Mean / peak outstanding | Mean established | Ops/s | "
+        "p50 / p95 / p99 ms | First event p99 ms | Errors / warmup | Server / client CPU s | "
+        "Server / client peak RSS KiB | Server / client peak threads | Signals |",
+        "| --- | --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+    ])
+    for row in results:
+        def metric(name: str) -> str:
+            value = row.get(name)
+            return "—" if value is None else f"{float(value):.2f}"
+
+        latency = " / ".join(f"{row['latency_ms'][p]:.3f}" for p in ("p50", "p95", "p99")) if row["success"] else "—"
+        signals = ", ".join(row["scalability_signals"]) or "—"
+        lines.append(
+            f"| {row['scenario']} | {row['transport']} | {row['server_execution_mode']} | {row['concurrency']} | "
+            f"{row['repetition']} | {row['scalability_status']} | {metric('mean_outstanding_requests')} / "
+            f"{metric('peak_outstanding_requests')} | {metric('mean_established_subscriptions')} | "
+            f"{metric('throughput_ops_per_sec')} | {latency} | "
+            f"{format_latency_percentile(row, FIRST_EVENT_LATENCY_FIELD, 'p99')} | "
+            f"{row['errors']} / {row.get('warmup_errors', 0)} | "
+            f"{metric('server_cpu_seconds')} / {metric('client_cpu_seconds')} | "
+            f"{metric('server_peak_rss_kib')} / {metric('client_peak_rss_kib')} | "
+            f"{metric('server_peak_threads')} / {metric('client_peak_threads')} | {signals} |"
+        )
+    failures = [row for row in results if row.get("failure")]
+    if failures:
+        lines.extend(["", "### Failed coordinates", ""])
+        for row in failures:
+            detail = str(row["failure"]).splitlines()[0]
+            lines.append(f"- {row['server_execution_mode']}/{row['transport']}/{row['scenario']}/C{row['concurrency']} "
+                         f"({row['repetition']}) — {detail}")
+
+
 def render_markdown_summary(results: list[dict[str, object]], metadata: dict[str, object],
                             aggregates: list[dict[str, object]] | None = None,
                             query_plans: str | None = None) -> str:
@@ -1397,12 +1561,15 @@ def render_markdown_summary(results: list[dict[str, object]], metadata: dict[str
             f"{row['operations']} | {row['success']} | {row['errors']} |"
         )
     compare_modes = "async" in metadata.get("server_modes", ())
+    scalability = metadata.get("profile") == SCALABILITY_PROFILE
     if compare_modes:
         lines.extend(["", f"CPU placement: server {metadata.get('server_cpus') or 'unavailable/shared'}, "
                       f"client {metadata.get('client_cpus') or 'unavailable/shared'}; "
                       f"cgroup cpu.max: {metadata.get('cpu_quota') or 'unavailable'}. "
                       "Disjoint sets reserve driver capacity; overlapping sets share CPU capacity."])
-        append_sync_async_markdown(lines, results, int(metadata.get("repetitions", 1)))
+        append_sync_async_markdown(lines, results, int(metadata.get("repetitions", 1)), scalability=scalability)
+    if scalability:
+        append_scalability_markdown(lines, results)
     if aggregates is None:
         sync_results = [row for row in results if row.get("server_execution_mode") != "async"]
         grouped = [row for row in sync_results if row["transport_path"] == "in_process" or row["store_backend"] == "postgres"] if compare_modes else sync_results
@@ -1701,7 +1868,8 @@ def valid_comparison_result(row: dict[str, object]) -> bool:
         duration = float(row.get("configured_duration_seconds", 0))
         complete = (float(row.get("measured_duration_seconds", 0)) >= duration if duration > 0
                     else operations == int(row["configured_requests"]))
-        return (operations > 0 and success == operations and errors == 0 and complete and
+        return (row.get("scalability_status", "ok") == "ok" and
+                operations > 0 and success == operations and errors == 0 and complete and
                 math.isfinite(throughput) and throughput > 0 and
                 all(math.isfinite(float(row["latency_ms"][key])) and float(row["latency_ms"][key]) >= 0
                     for key in ("p50", "p95", "p99")))
@@ -1771,18 +1939,24 @@ def comparison_coordinate(row: dict) -> str:
     return f"| {row['scenario']} | {row['transport']} | {row['store_backend']} | {row['concurrency']} | {row.get('client_execution_mode', 'sync')} | "
 
 
-def append_sync_async_markdown(lines: list[str], results: list[dict[str, object]], repetitions: int) -> None:
+def append_sync_async_markdown(lines: list[str], results: list[dict[str, object]], repetitions: int,
+                               *, scalability: bool = False) -> None:
     measurement = ("Single measurement per mode; no variation estimate. " if repetitions == 1
                    else "Medians of repeated runs. ")
-    lines.extend(["", "## Sync / async server comparison", "",
-                  measurement + "Client mode is explicit. Ratio = async/sync server ops/s: >1 gain, <1 regression, ~1 parity. "
-                  "Callback-driven async client coverage includes task creation, GetTask, and ListTasks. "
-                  "Streaming and subscription rows use the observer label and run once per server mode. "
-                  "To compare server modes, read across one client row. To compare client modes, read down one server column. "
-                  "Missing or invalid pairs are n/a; no speed thresholds. All supported in-memory wire workloads run both modes. "
-                  "PostgreSQL async is n/a (not measured); its wire tables below are sync-only. "
-                  "In-process measurements bypass the gRPC/HTTP server transports. "
-                  "Raw repetitions remain in results.json and results.csv."])
+    if scalability:
+        explanation = ("Both server modes use the same bounded async client. Throughput ratios require complete "
+                       "measurements from both modes. The scalability measurements below include every coordinate.")
+    else:
+        explanation = (
+            "Client mode is explicit. Ratio = async/sync server ops/s: >1 gain, <1 regression, ~1 parity. "
+            "Callback-driven async client coverage includes task creation, GetTask, and ListTasks. "
+            "Streaming and subscription rows use the observer label and run once per server mode. "
+            "To compare server modes, read across one client row. To compare client modes, read down one server column. "
+            "Missing or invalid pairs are n/a; no speed thresholds. All supported in-memory wire workloads run both modes. "
+            "PostgreSQL async is n/a (not measured); its wire tables below are sync-only. "
+            "In-process measurements bypass the gRPC/HTTP server transports. "
+            "Raw repetitions remain in results.json and results.csv.")
+    lines.extend(["", "## Sync / async server comparison", "", measurement + explanation])
     append_collapsible_start(lines, "Show sync/async throughput and latency")
     lines.extend(["",
                   "| Scenario | Transport | Store | c | Client | Sync server ops/s | Async server ops/s | Ratio | Sync p50/p95/p99 ms | Async p50/p95/p99 ms | Ops/s range sync / async | Errors sync/async |",
@@ -1870,9 +2044,206 @@ def run_with_progress(label: str, runner: Callable[[], list[dict[str, object]]],
     return results
 
 
+def fd_capacity(concurrency: int, transport: str, shard_size: int) -> tuple[int | None, int]:
+    sockets = concurrency if transport != "grpc" else math.ceil(concurrency / shard_size)
+    required = 2 * sockets + 128
+    if resource is None or not hasattr(resource, "RLIMIT_NOFILE"):
+        return None, required
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft != resource.RLIM_INFINITY and soft < required:
+        available = required if hard == resource.RLIM_INFINITY else min(required, hard)
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (available, hard))
+        except (ValueError, OSError):
+            pass
+        soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+    return (None if soft == resource.RLIM_INFINITY else soft), required
+
+
+def resource_event_counts() -> dict[str, int]:
+    events = {}
+    for filename, key in (("memory.events", "oom_kill"), ("pids.events", "max")):
+        try:
+            values = dict(line.split() for line in (Path("/sys/fs/cgroup") / filename).read_text().splitlines())
+            events[filename] = int(values[key])
+        except (OSError, KeyError, ValueError):
+            continue
+    return events
+
+
+def scalability_signals(row: dict[str, object], resource_exhausted: bool) -> list[str]:
+    signals = []
+    if resource_exhausted or row.get("resource_errors"):
+        signals.append("resource_exhaustion")
+    if row.get("overload_errors"):
+        signals.append("graceful_overload")
+    if row.get("client_errors"):
+        signals.append("client_submission_failure")
+    if row.get("failure") or row.get("fixture_failed"):
+        signals.append("coordinate_failed")
+    if row.get("request_limit_reached"):
+        signals.append("request_budget_exhausted")
+    if row.get("deadline_errors"):
+        signals.append("deadline_exceeded")
+    if row.get("other_errors"):
+        signals.append("other_request_errors")
+    if row.get("warmup_errors"):
+        signals.append("warmup_errors")
+    minimum_concurrency = int(row["concurrency"]) * SCALABILITY_MIN_UTILIZATION
+    if row["operations"] and float(row.get("mean_outstanding_requests", 0)) < minimum_concurrency:
+        signals.append("concurrency_shortfall")
+    if row["operations"] and row["scenario"] == SCALABILITY_SUBSCRIPTIONS and float(
+            row.get("mean_established_subscriptions", 0)) < minimum_concurrency:
+        signals.append("subscription_shortfall")
+    if not row.get("completed_in_window") and not row.get("failure"):
+        signals.append("no_successful_completions_in_window")
+    return signals
+
+
+def verify_scalability_payload(payload: list[dict[str, object]], coordinate: dict[str, object]) -> dict[str, object]:
+    fields = ("scenario", "transport", "store_backend", "concurrency", "transport_path",
+              "client_execution_mode", "configured_requests", "configured_duration_seconds")
+    if len(payload) != 1 or not isinstance(payload[0], dict) or any(
+            payload[0].get(key) != coordinate[key] for key in fields):
+        raise ValueError("wire driver returned an invalid scalability coordinate")
+    row = payload[0]
+    error_fields = ("overload_errors", "resource_errors", "client_errors", "deadline_errors", "other_errors")
+    count_fields = ("operations", "success", "errors", "completed_in_window", "peak_outstanding_requests", *error_fields)
+    if any(type(row.get(field)) is not int or row[field] < 0 for field in count_fields):
+        raise ValueError("wire driver returned invalid scalability counts")
+    if (row["operations"] != row["success"] + row["errors"] or row["errors"] != sum(row[key] for key in error_fields)
+            or row["completed_in_window"] > row["success"]):
+        raise ValueError("wire driver returned inconsistent scalability counts")
+    return row
+
+
+def run_scalability_coordinate(config: RunnerConfig, wire_driver: Path, transport: str, concurrency: int,
+                              scenario: str, repetition: int) -> dict[str, object]:
+    settings = config.scalability
+    assert settings is not None
+    resources: dict[str, object] = {}
+    fd_limit, fd_required = fd_capacity(concurrency, transport, settings.client_shard_size)
+    row = {
+        "operations": 0, "success": 0, "errors": 0, "throughput_ops_per_sec": 0.0,
+        "latency_ms": dict.fromkeys(("p50", "p90", "p95", "p99", "max"), 0.0),
+    }
+    coordinate = {
+        "scenario": scenario, "transport": transport, "store_backend": "inmemory", "concurrency": concurrency,
+        "client_execution_mode": "async", "server_execution_mode": config.server_mode, "repetition": repetition,
+        "configured_requests": config.requests, "configured_duration_seconds": config.duration_seconds,
+        "stream_hold_ms": config.stream_hold_ms, "transport_path": WIRE_TRANSPORT_PATHS[transport],
+        "driver_type": "wire_tck_sut", "fd_soft_limit": fd_limit, "fd_required": fd_required,
+        **asdict(settings),
+    }
+    sut = None
+    before = resource_event_counts()
+    resource_exhausted = fd_limit is not None and fd_limit < fd_required
+    if resource_exhausted:
+        row["failure"] = f"file descriptor limit {fd_limit} is below required {fd_required}"
+    else:
+        try:
+            sut = SutProcess(config, "inmemory", find_available_sut_port(), transport, concurrency,
+                             DEFAULT_POSTGRES_POOL_SIZE, env_overrides=settings.sut_environment(scenario))
+            with sut:
+                command = wire_command(config, wire_driver, transport, "inmemory", concurrency, sut, scenario)
+                payload = run_command_json(
+                    place_command(command, config, "client"), config.wire_driver_timeout_seconds,
+                    f"scalability {config.server_mode}/{transport}/{scenario}/c{concurrency}", sut.log_path,
+                    health_check=lambda: sut.check_running(scenario), server_pid=sut.process.pid, resources=resources,
+                )
+                row.update(verify_scalability_payload(payload, coordinate))
+        except (ValueError, OSError) as exc:
+            row["failure"] = str(exc)
+    log = read_tail(sut.log_path) if sut is not None else ""
+    after = resource_event_counts()
+    resource_exhausted |= (any(after.get(k, v) > v for k, v in before.items()) or
+                           any(marker in (log + str(row.get("failure", ""))).lower()
+                               for marker in SCALABILITY_RESOURCE_MESSAGES))
+    row.update(coordinate, **resources)
+    if sut is not None:
+        row.update(sut_log=str(sut.log_path), executor_mode=sut.executor_mode)
+    signals = scalability_signals(row, resource_exhausted)
+    if row.get("fixture_failed"):
+        row["failure"] = "wire driver could not seed the task fixture"
+    row["scalability_status"] = "incomplete" if signals or row["errors"] else "ok"
+    row["scalability_signals"] = signals
+    return row
+
+
+def process_cpu_utilization(config: RunnerConfig, row: dict[str, object], side: str) -> float | None:
+    cpus = cpu_assignment(config, side)
+    elapsed = row.get("resource_window_seconds")
+    used = row.get(f"{side}_cpu_seconds")
+    if not cpus or not elapsed or used is None:
+        return None
+    capacity = len(cpus)
+    quota = cpu_quota()
+    if quota and not quota.startswith("max"):
+        budget, period = map(int, quota.split())
+        capacity = min(capacity, budget / period)
+    return float(used) / (float(elapsed) * capacity)
+
+
+def mark_scalability_bottlenecks(config: RunnerConfig, results: list[dict[str, object]]) -> None:
+    groups: dict[tuple, list[dict[str, object]]] = {}
+    for row in results:
+        key = tuple(row[name] for name in ("scenario", "transport", "server_execution_mode", "repetition"))
+        groups.setdefault(key, []).append(row)
+    for series in groups.values():
+        previous = None
+        for row in sorted(series, key=lambda item: int(item["concurrency"])):
+            client = process_cpu_utilization(config, row, "client")
+            server = process_cpu_utilization(config, row, "server")
+            signals = row["scalability_signals"]
+            if client is not None and client >= SCALABILITY_MIN_UTILIZATION and "concurrency_shortfall" in signals:
+                signals.append("client_bottleneck")
+            if previous is not None and row["scalability_status"] == "ok" and row["scenario"] != SCALABILITY_SUBSCRIPTIONS:
+                prior_latency = float(previous["latency_ms"]["p95"])
+                latency = float(row["latency_ms"]["p95"])
+                plateaus = (float(row["throughput_ops_per_sec"]) <=
+                            float(previous["throughput_ops_per_sec"]) * SCALABILITY_MAX_RATE_GROWTH)
+                if plateaus and prior_latency > 0 and latency >= prior_latency * SCALABILITY_MIN_LATENCY_GROWTH:
+                    if client is not None and client >= SCALABILITY_MIN_UTILIZATION:
+                        signals.append("client_bottleneck")
+                    if server is not None and server >= SCALABILITY_MIN_UTILIZATION:
+                        signals.append("server_saturation")
+                    if client is None or server is None or not any(
+                            hint in signals for hint in ("client_bottleneck", "server_saturation")):
+                        signals.append("throughput_plateau")
+            previous = row if row["scalability_status"] == "ok" else None
+
+
+def run_scalability_profile(config: RunnerConfig) -> int:
+    wire = ensure_executable(config, "A2A_PERF_WIRE_DRIVER", WIRE_DRIVER_NAME, "wire performance driver", refresh=True)
+    ensure_executable(config, "A2A_PERF_SUT", SUT_NAME, "performance SUT", refresh=True)
+    results = []
+    for transport in config.transports:
+        for scenario in config.scenarios or ():
+            for concurrency in config.concurrency_levels:
+                for repetition in range(1, config.repetitions + 1):
+                    modes = config.server_modes if repetition % 2 else tuple(reversed(config.server_modes))
+                    for mode in modes:
+                        name = f"{mode}/{transport}/{scenario}/c{concurrency} repetition={repetition}"
+                        log_progress(f"start scalability {name}")
+                        row = run_scalability_coordinate(replace(config, server_mode=mode), wire, transport,
+                                                         concurrency, scenario, repetition)
+                        results.append(row)
+                        log_progress(f"done  scalability {name} status={row['scalability_status']} "
+                                     f"errors={row['errors']} warmup_errors={row.get('warmup_errors', 0)}")
+    mark_scalability_bottlenecks(config, results)
+    write_reports(results, config)
+    incomplete = sum(row["scalability_status"] != "ok" for row in results)
+    if incomplete:
+        print(f"error: {incomplete}/{len(results)} scalability rows have failures or incomplete measurements",
+              file=sys.stderr)
+    return 2 if incomplete else 0
+
+
 def main(argv: list[str]) -> int:
     try:
         config = parse_args(argv)
+        if config.scalability is not None:
+            return run_scalability_profile(config)
         validate_runnable_plan(config)
         if "async" in config.server_modes:
             # Refresh once per target; both modes then use these same binaries.

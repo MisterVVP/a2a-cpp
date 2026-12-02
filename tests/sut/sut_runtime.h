@@ -55,6 +55,9 @@ struct SutRuntimeOptions final {
   bool allow_opaque_input = false;
   std::chrono::milliseconds get_task_delay{};
   std::size_t http_pending_limit = 0;
+  std::size_t http_connection_limit = 0;
+  std::size_t dispatcher_admission_limit = 0;
+  std::size_t dispatcher_pending_limit = 0;
   SutReadFixture read_fixture = SutReadFixture::kDisabled;
   std::size_t dispatcher_threads = 0;
   std::size_t http_application_threads = 0;

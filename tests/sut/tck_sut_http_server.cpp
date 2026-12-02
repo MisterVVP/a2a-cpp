@@ -14,6 +14,7 @@
 #include <unistd.h>
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -22,11 +23,14 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
+#include "a2a/core/http_constants.h"
+#include "a2a/core/non_copyable.h"
 #include "a2a/server/http_adapter.h"
 #include "a2a/server/network_utils.h"
 #include "a2a/server/transport_mux.h"
@@ -38,6 +42,8 @@ namespace {
 constexpr int kListenBacklog = 128;
 constexpr int kReuseAddress = 1;
 constexpr int kAcceptRetryDelayMillis = 1;
+constexpr std::size_t kThreadReapInterval = 128;
+constexpr auto kThreadResourceError = "HTTP server could not start a connection thread: ";
 #ifdef _WIN32
 constexpr long kReadPollTimeoutMicroseconds = 100'000;
 #endif
@@ -95,9 +101,15 @@ class SocketTransport final : public server::HttpByteTransport {
 
 class HttpConnectionRegistry final {
  public:
-  void Add(int fd) {
+  explicit HttpConnectionRegistry(SutHttpLimits limits) : limits_(limits) {}
+
+  bool Add(int fd) {
     std::lock_guard lock(mutex_);
+    if (limits_.connections != 0 && active_fds_.size() >= limits_.connections) {
+      return false;
+    }
     active_fds_.insert(fd);
+    return true;
   }
   void Remove(int fd) {
     std::lock_guard lock(mutex_);
@@ -116,11 +128,54 @@ class HttpConnectionRegistry final {
   }
   [[nodiscard]] const std::atomic_bool& ShutdownRequested() const noexcept { return shutdown_requested_; }
 
+  bool AcquireRequest() {
+    if (limits_.requests == 0) {
+      return true;
+    }
+    std::lock_guard lock(mutex_);
+    if (active_requests_ >= limits_.requests) {
+      return false;
+    }
+    ++active_requests_;
+    return true;
+  }
+
+  void ReleaseRequest() {
+    if (limits_.requests != 0) {
+      std::lock_guard lock(mutex_);
+      --active_requests_;
+    }
+  }
+
  private:
+  const SutHttpLimits limits_;
+  std::size_t active_requests_ = 0;
   std::atomic_bool shutdown_requested_{false};
   std::mutex mutex_;
   std::unordered_set<int> active_fds_;
 };
+
+class HttpRequestSlot final : private core::NonCopyableOrMovable {
+ public:
+  explicit HttpRequestSlot(HttpConnectionRegistry& registry)
+      : registry_(registry), acquired_(registry.AcquireRequest()) {}
+  ~HttpRequestSlot() {
+    if (acquired_) {
+      registry_.ReleaseRequest();
+    }
+  }
+  [[nodiscard]] bool acquired() const noexcept { return acquired_; }
+
+ private:
+  HttpConnectionRegistry& registry_;
+  bool acquired_;
+};
+
+void RejectConnection(SocketTransport& transport) {
+  server::HttpServerResponse response;
+  response.status_code = core::http::kStatusServiceUnavailable;
+  (void)server::HttpAdapter::WriteResponse(transport, response, true);
+}
 
 [[nodiscard]] core::Result<server::HttpServerResponse> RouteRequest(const server::HttpServerRequest& request,
                                                                     const server::TransportMux& mux,
@@ -165,6 +220,11 @@ void HandleHttpConnection(int fd, const server::TransportMux& mux, HttpConnectio
       break;
     }
     server::HttpServerRequest request = std::move(parsed.value());
+    const HttpRequestSlot slot(registry);
+    if (!slot.acquired()) {
+      RejectConnection(socket_transport);
+      break;
+    }
     bool handled_by_observer = false;
     auto response = RouteRequest(request, mux, observer.get(), handled_by_observer);
     if (!response.ok()) {
@@ -190,8 +250,9 @@ void HandleHttpConnection(int fd, const server::TransportMux& mux, HttpConnectio
 
 class TckHttpServer::Impl final {
  public:
-  Impl(std::string_view host, int port, const server::TransportMux& mux, SutRuntimeObserver* observer)
-      : host_(host), port_(port), mux_(mux), observer_(observer) {}
+  Impl(std::string_view host, int port, const server::TransportMux& mux, SutRuntimeObserver* observer,
+       SutHttpLimits limits)
+      : host_(host), port_(port), mux_(mux), limits_(limits), registry_(limits), observer_(observer) {}
 
   ~Impl() {
     CloseListener();
@@ -206,6 +267,7 @@ class TckHttpServer::Impl final {
 
   [[nodiscard]] bool Start();
   void AcceptConnections(const volatile std::sig_atomic_t& keep_running);
+  void StartConnection(int fd);
   void CloseListener();
   void ShutdownActiveSockets() { registry_.ShutdownActiveSockets(); }
   void JoinConnections();
@@ -213,10 +275,17 @@ class TckHttpServer::Impl final {
   std::string host_;
   int port_;
   const server::TransportMux& mux_;
+  SutHttpLimits limits_;
   int server_fd_ = -1;
   HttpConnectionRegistry registry_;
   SutRuntimeObserver* observer_;
-  std::vector<std::thread> connection_threads_;
+  struct ConnectionThread final {
+    std::shared_ptr<std::atomic_bool> finished;
+    std::thread worker;
+  };
+  std::vector<ConnectionThread> connection_threads_;
+  std::size_t connections_since_reap_ = 0;
+  bool thread_error_reported_ = false;
 #ifdef _WIN32
   bool winsock_started_ = false;
 #endif
@@ -252,7 +321,7 @@ bool TckHttpServer::Impl::Start() {
               << '\n';
     return false;
   }
-  if (listen(server_fd_, kListenBacklog) != 0) {
+  if (listen(server_fd_, std::max(kListenBacklog, static_cast<int>(limits_.connections))) != 0) {
     std::cerr << "Failed to listen on TCK SUT HTTP endpoint " << host_ << ':' << port_ << ": " << std::strerror(errno)
               << '\n';
     return false;
@@ -262,6 +331,44 @@ bool TckHttpServer::Impl::Start() {
     return false;
   }
   return true;
+}
+
+void TckHttpServer::Impl::StartConnection(int fd) {
+  if (!registry_.Add(fd)) {
+    SocketTransport socket(fd, registry_.ShutdownRequested());
+    RejectConnection(socket);
+    server::CloseSocketCrossPlatform(fd);
+    return;
+  }
+  if (limits_.connections != 0 && ++connections_since_reap_ == kThreadReapInterval) {
+    std::erase_if(connection_threads_, [](auto& connection) {
+      if (!connection.finished->load(std::memory_order_acquire)) {
+        return false;
+      }
+      connection.worker.join();
+      return true;
+    });
+    connections_since_reap_ = 0;
+  }
+  auto connection_observer = observer_ == nullptr ? nullptr : observer_->ObserveHttpConnection();
+  const auto finished = limits_.connections == 0 ? nullptr : std::make_shared<std::atomic_bool>(false);
+  auto& connection = connection_threads_.emplace_back(ConnectionThread{.finished = finished, .worker = {}});
+  try {
+    connection.worker = std::thread([this, fd, finished, observer = std::move(connection_observer)]() mutable {
+      HandleHttpConnection(fd, mux_, registry_, std::move(observer));
+      if (finished != nullptr) {
+        finished->store(true, std::memory_order_release);
+      }
+    });
+  } catch (const std::system_error& error) {
+    connection_threads_.pop_back();
+    registry_.Remove(fd);
+    server::CloseSocketCrossPlatform(fd);
+    if (!thread_error_reported_) {
+      std::cerr << kThreadResourceError << error.what() << '\n';
+      thread_error_reported_ = true;
+    }
+  }
 }
 
 void TckHttpServer::Impl::AcceptConnections(const volatile std::sig_atomic_t& keep_running) {
@@ -274,10 +381,7 @@ void TckHttpServer::Impl::AcceptConnections(const volatile std::sig_atomic_t& ke
 #endif
     const int fd = accept(server_fd_, reinterpret_cast<sockaddr*>(&client), &length);
     if (fd >= 0) {
-      registry_.Add(fd);
-      auto connection_observer = observer_ == nullptr ? nullptr : observer_->ObserveHttpConnection();
-      connection_threads_.emplace_back(HandleHttpConnection, fd, std::cref(mux_), std::ref(registry_),
-                                       std::move(connection_observer));
+      StartConnection(fd);
       continue;
     }
 #ifdef _WIN32
@@ -305,16 +409,17 @@ void TckHttpServer::Impl::CloseListener() {
 }
 
 void TckHttpServer::Impl::JoinConnections() {
-  for (auto& thread : connection_threads_) {
-    if (thread.joinable()) {
-      thread.join();
+  for (auto& connection : connection_threads_) {
+    if (connection.worker.joinable()) {
+      connection.worker.join();
     }
   }
+  connection_threads_.clear();
 }
 
 TckHttpServer::TckHttpServer(std::string_view host, int port, const server::TransportMux& mux,
-                             SutRuntimeObserver* observer)
-    : impl_(std::make_unique<Impl>(host, port, mux, observer)) {}
+                             SutRuntimeObserver* observer, SutHttpLimits limits)
+    : impl_(std::make_unique<Impl>(host, port, mux, observer, limits)) {}
 TckHttpServer::~TckHttpServer() = default;
 bool TckHttpServer::Start() { return impl_->Start(); }
 void TckHttpServer::AcceptConnections(const volatile std::sig_atomic_t& keep_running) {
