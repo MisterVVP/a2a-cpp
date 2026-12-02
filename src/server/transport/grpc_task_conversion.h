@@ -9,5 +9,5 @@
 
 namespace a2a::server {
 [[nodiscard]] core::Result<ListTasksRequest> ParseGrpcListTasksRequest(const lf::a2a::v1::ListTasksRequest& request);
-void WriteGrpcListTasksResponse(const ListTasksResponse& payload, lf::a2a::v1::ListTasksResponse& response);
+void WriteGrpcListTasksResponse(ListTasksResponse&& payload, lf::a2a::v1::ListTasksResponse& response);
 }  // namespace a2a::server

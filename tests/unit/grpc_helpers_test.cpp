@@ -2,12 +2,14 @@
 // Copyright 2026 Vladimir Pavlov <mistervvp@outlook.com> (https://github.com/MisterVVP)
 
 #include <google/protobuf/any.pb.h>
+#include <google/protobuf/arena.h>
 #include <google/protobuf/unknown_field_set.h>
 #include <gtest/gtest.h>
 
 #include <array>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "a2a/core/http_constants.h"
 #include "a2a/core/protocol_errors.h"
@@ -35,6 +37,7 @@ constexpr auto kMessage = "test error";
 constexpr auto kTaskId = "task-grpc-helpers";
 constexpr auto kPageToken = "page-grpc-helpers";
 constexpr auto kContextId = "context-grpc-helpers";
+constexpr auto kHistoryMessageId = "history-grpc-helpers";
 constexpr auto kErrorInfoType = "type.googleapis.com/google.rpc.ErrorInfo";
 constexpr auto kErrorDomain = "a2a-protocol.org";
 constexpr auto kTaskNotFoundReason = "TASK_NOT_FOUND";
@@ -195,20 +198,37 @@ TEST(GrpcTaskConversionTest, PreservesOptionalListFieldsAndRejectsInvalidHistory
   EXPECT_FALSE(server::ParseGrpcListTasksRequest(request).ok());
 }
 
-TEST(GrpcTaskConversionTest, WritesTasksAndPaginationWithoutChangingPayload) {
+void ExpectTransferredTask(const lf::a2a::v1::Task& task) {
+  EXPECT_EQ(task.id(), kTaskId);
+  ASSERT_EQ(task.history_size(), 1);
+  EXPECT_EQ(task.history(0).message_id(), kHistoryMessageId);
+}
+
+void ExpectListTasksTransfer(lf::a2a::v1::ListTasksResponse& response) {
   server::ListTasksResponse payload;
-  payload.tasks.emplace_back().set_id(kTaskId);
+  auto& task = payload.tasks.emplace_back();
+  task.set_id(kTaskId);
+  task.add_history()->set_message_id(kHistoryMessageId);
   payload.page_size = kPageSize;
   payload.total_size = kTotalSize;
   payload.next_page_token = kPageToken;
-  lf::a2a::v1::ListTasksResponse response;
-  server::WriteGrpcListTasksResponse(payload, response);
+  server::WriteGrpcListTasksResponse(std::move(payload), response);
   ASSERT_EQ(response.tasks_size(), 1);
-  EXPECT_EQ(response.tasks(0).id(), kTaskId);
-  EXPECT_EQ(payload.tasks.front().id(), kTaskId);
+  ExpectTransferredTask(response.tasks(0));
   EXPECT_EQ(response.page_size(), kPageSize);
   EXPECT_EQ(response.total_size(), kTotalSize);
   EXPECT_EQ(response.next_page_token(), kPageToken);
+}
+
+TEST(GrpcTaskConversionTest, TransfersTasksAndPaginationIntoTheResponse) {
+  lf::a2a::v1::ListTasksResponse response;
+  ExpectListTasksTransfer(response);
+}
+
+TEST(GrpcTaskConversionTest, TransfersTasksIntoAnArenaOwnedResponse) {
+  google::protobuf::Arena arena;
+  auto* response = lf::a2a::v1::ListTasksResponse::default_instance().New(&arena);
+  ExpectListTasksTransfer(*response);
 }
 
 TEST(GrpcUnaryConversionTest, OwnsOrdinaryRequestsAndValidatesListRequests) {

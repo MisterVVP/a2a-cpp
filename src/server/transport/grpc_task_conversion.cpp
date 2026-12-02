@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <utility>
 
 namespace a2a::server {
 namespace {
@@ -38,12 +39,12 @@ core::Result<ListTasksRequest> ParseGrpcListTasksRequest(const lf::a2a::v1::List
 
   return list_request;
 }
-void WriteGrpcListTasksResponse(const ListTasksResponse& payload, lf::a2a::v1::ListTasksResponse& response) {
-  for (const auto& task : payload.tasks) {
-    *response.add_tasks() = task;
+void WriteGrpcListTasksResponse(ListTasksResponse&& payload, lf::a2a::v1::ListTasksResponse& response) {
+  for (auto& task : payload.tasks) {
+    *response.add_tasks() = std::move(task);
   }
   response.set_page_size(static_cast<int32_t>(payload.page_size));
   response.set_total_size(static_cast<int32_t>(payload.total_size));
-  response.set_next_page_token(payload.next_page_token);
+  response.set_next_page_token(std::move(payload.next_page_token));
 }
 }  // namespace a2a::server
