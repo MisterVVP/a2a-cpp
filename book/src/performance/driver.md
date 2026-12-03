@@ -114,14 +114,14 @@ Wire streaming and subscription rows use the `observer` client label and run onc
 per server mode. PostgreSQL wire workloads use the synchronous unary and observer APIs.
 
 Run task creation with a fixed request cap to bound the growth of the in-memory
-store. CI runs the following matrix separately from the timed suite.
+store. The CI report includes these rows under `task-creation`.
 
 ```bash
 ./scripts/run_performance_tests.sh --server-modes sync,async --client-modes sync,async \
   --store-backends inmemory --transports grpc,jsonrpc,http_json \
   --scenarios SendMessage_CreateTask --requests 2000 --duration-seconds 0 \
   --warmup-seconds 0.25 --concurrency 1,64 --repetitions 1 \
-  --report-dir perf-artifacts/normal/task-creation
+  --report-dir perf-artifacts/task-creation
 ```
 
 Each in-memory wire configuration starts with a fresh SUT. A positive
@@ -136,7 +136,7 @@ For a sustained comparison of read-only calls and finite streams:
   --store-backends inmemory --transports grpc,http_json,jsonrpc \
   --scenarios GetTask_ExistingTask,ListTasks_WithPagination,SendStreamingMessage_FiniteStream \
   --requests 1000000 --duration-seconds 3 --warmup-seconds 0.25 \
-  --concurrency 1,64 --report-dir perf-artifacts/normal/sustained
+  --concurrency 1,64 --report-dir perf-artifacts/sustained
 ```
 
 Each run in the timed matrix warms the measured clients through the selected API and
@@ -151,7 +151,7 @@ their request counts modest instead of using this sustained-load command.
 in `IdleStream_ClientCancellationLatency` before cancelling them. This exercises
 waiting I/O at the selected concurrency, while reported cancellation latency
 still excludes the hold. The value is recorded in reports. The sustained CI
-step includes this workload as well as read-only calls and finite streams.
+workload includes this case as well as read-only calls and finite streams.
 
 The async matrix covers all supported in-memory wire workloads, including unary
 operations, push configuration, finite streams, subscriptions, and cancellation.

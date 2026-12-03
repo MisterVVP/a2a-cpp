@@ -234,102 +234,16 @@ jobs:
         run: |
           cmake -DA2A_BOOST_INSTALL_PREFIX=${{ runner.temp }}/a2a-deps -P cmake/InstallBoost.cmake
           cmake -DA2A_SIMDJSON_INSTALL_PREFIX=${{ runner.temp }}/a2a-deps -P cmake/InstallSimdjson.cmake
-      - name: Run report-only performance suite
+      - name: Run and report the performance matrix
         env:
           CMAKE_PREFIX_PATH: ${{ runner.temp }}/a2a-deps
-          A2A_PERF_SERVER_MODES: sync,async
-          A2A_PERF_REPETITIONS: 1
-          A2A_PERF_TRANSPORTS: grpc,jsonrpc,http_json
-          A2A_PERF_STORE_BACKENDS: inmemory,postgres
-          A2A_PERF_REQUESTS: 1000
-          A2A_PERF_POSTGRES_POOL_SIZES: "64"
-          A2A_PERF_CONCURRENCY: 1,16,64,256
-          A2A_PERF_HTTP_PENDING_LIMIT: "512"
-          A2A_PERF_WARMUP_SECONDS: 0.1
-          A2A_PERF_REPORT_DIR: perf-artifacts/normal
-        run: ./scripts/run_performance_tests.sh
-      - name: Validate normal performance reports
-        run: |
-          test -s perf-artifacts/normal/results.json
-          test -s perf-artifacts/normal/results.csv
-          test -s perf-artifacts/normal/summary.md
-          python3 -m json.tool perf-artifacts/normal/results.json >/dev/null
-          cat perf-artifacts/normal/summary.md >> "$GITHUB_STEP_SUMMARY"
-      - name: Compare warmed client and server APIs under sustained load
-        env:
-          CMAKE_PREFIX_PATH: ${{ runner.temp }}/a2a-deps
-          A2A_PERF_SERVER_MODES: sync,async
-          A2A_PERF_CLIENT_MODES: sync,async
-          A2A_PERF_REPETITIONS: 1
-          A2A_PERF_TRANSPORTS: grpc,jsonrpc,http_json
-          A2A_PERF_STORE_BACKENDS: inmemory
-          A2A_PERF_SCENARIOS: GetTask_ExistingTask,ListTasks_WithPagination,SendStreamingMessage_FiniteStream,IdleStream_ClientCancellationLatency
-          A2A_PERF_REQUESTS: 1000000
-          A2A_PERF_CONCURRENCY: 1,64
-          A2A_PERF_WARMUP_SECONDS: 0.25
-          A2A_PERF_DURATION_SECONDS: 3
-          A2A_PERF_STREAM_HOLD_MS: 100
-          A2A_PERF_REPORT_DIR: perf-artifacts/normal/sustained
-        run: |
-          ./scripts/run_performance_tests.sh
-          cat perf-artifacts/normal/sustained/summary.md >> "$GITHUB_STEP_SUMMARY"
-      - name: Compare client and server APIs for bounded task creation
-        env:
-          CMAKE_PREFIX_PATH: ${{ runner.temp }}/a2a-deps
-          A2A_PERF_SERVER_MODES: sync,async
-          A2A_PERF_CLIENT_MODES: sync,async
-          A2A_PERF_REPETITIONS: 1
-          A2A_PERF_TRANSPORTS: grpc,jsonrpc,http_json
-          A2A_PERF_STORE_BACKENDS: inmemory
-          A2A_PERF_SCENARIOS: SendMessage_CreateTask
-          A2A_PERF_REQUESTS: 2000
-          A2A_PERF_CONCURRENCY: 1,64
-          A2A_PERF_WARMUP_SECONDS: 0.25
-          A2A_PERF_DURATION_SECONDS: 0
-          A2A_PERF_REPORT_DIR: perf-artifacts/normal/task-creation
-        run: |
-          ./scripts/run_performance_tests.sh
-          python3 - <<'PY'
-          import json
-          from pathlib import Path
-
-          report = json.loads(Path("perf-artifacts/normal/task-creation/results.json").read_text())
-          rows = [row for row in report["results"] if row["transport_path"] != "in_process"]
-          if len(rows) != 24:
-              raise SystemExit(f"Expected 24 task-creation wire rows, got {len(rows)}")
-          PY
-          cat perf-artifacts/normal/task-creation/summary.md >> "$GITHUB_STEP_SUMMARY"
-      - name: Run server scalability at C2048
-        env:
-          CMAKE_PREFIX_PATH: ${{ runner.temp }}/a2a-deps
-          A2A_PERF_REPORT_DIR: perf-artifacts/normal/scalability
         run: |
           status=0
-          ./scripts/run_performance_tests.sh --profile scalability --concurrency 2048 \
-            --wire-driver-timeout-seconds 90 || status=$?
-          if [[ "$status" != 0 && "$status" != 2 ]]; then
-            exit "$status"
+          ./scripts/run_performance_tests.sh --profile ci --report-dir perf-artifacts/normal || status=$?
+          if [[ -s perf-artifacts/normal/summary.md ]]; then
+            cat perf-artifacts/normal/summary.md >> "$GITHUB_STEP_SUMMARY"
           fi
-          test -s "$A2A_PERF_REPORT_DIR/results.csv"
-          python3 - <<'PY'
-          import json
-          import os
-          from itertools import product
-          from pathlib import Path
-
-          from scripts.performance_runner import SCALABILITY_PROFILE, SCALABILITY_SCENARIOS, SERVER_MODES, TRANSPORTS
-
-          report_dir = Path(os.environ["A2A_PERF_REPORT_DIR"])
-          report = json.loads((report_dir / "results.json").read_text(encoding="utf-8"))
-          rows = report["results"]
-          expected = set(product(TRANSPORTS, SCALABILITY_SCENARIOS, SERVER_MODES, (2048,)))
-          actual = {(row["transport"], row["scenario"], row["server_execution_mode"], row["concurrency"]) for row in rows}
-          if report["metadata"].get("profile") != SCALABILITY_PROFILE or actual != expected or len(rows) != len(expected):
-              raise SystemExit("The scalability run did not record every C2048 coordinate exactly once")
-          if not any(row.get("completed_in_window", 0) > 0 for row in rows):
-              raise SystemExit("The scalability run recorded no successful operation completions")
-          PY
-          cat "$A2A_PERF_REPORT_DIR/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
       - name: Upload normal performance artifacts
         if: always()
         uses: actions/upload-artifact@v6
@@ -785,7 +699,6 @@ jobs:
 
       - name: Test
         shell: pwsh
-        id: windows_tests
         # sut_entrypoints_test requires compile_commands.json, unavailable with Visual Studio.
         # performance_runner_script_test directly executes POSIX shell/Python scripts.
         # run_examples_script_test uses POSIX paths and executable shell-script fixtures.
@@ -793,26 +706,6 @@ jobs:
         run: >-
           ctest --test-dir build -C RelWithDebInfo --output-on-failure --no-tests=error
           -E "^(sut_entrypoints_test|performance_runner_script_test|run_examples_script_test)$"
-
-      - name: Diagnose Windows gRPC test process exit
-        id: grpc_exit_diagnostics
-        if: ${{ always() && (steps.windows_tests.outcome == 'failure' || steps.windows_tests.outcome == 'success') }}
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          cmake --build build --config RelWithDebInfo --target grpc_process_exit_control --parallel
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tests/scripts/grpc_process_exit_probe.py --build-dir build --config RelWithDebInfo `
-            --grpc-only-executable build/tests/RelWithDebInfo/grpc_process_exit_control.exe `
-            --attempts 250 --report-dir grpc-exit-evidence
-
-      - name: Upload Windows gRPC process exit evidence
-        if: ${{ always() && steps.grpc_exit_diagnostics.outcome != 'skipped' && steps.grpc_exit_diagnostics.outcome != '' }}
-        uses: actions/upload-artifact@v6
-        with:
-          name: windows-grpc-exit-evidence
-          path: grpc-exit-evidence
-          if-no-files-found: warn
 
       - name: Windows transport performance smoke
         shell: pwsh
@@ -840,11 +733,9 @@ jobs:
         run: exit 1
 
       - name: Publish Windows stage timings
-        if: ${{ always() && steps.deps.outcome == 'success' }}
         shell: pwsh
         run: |
           "## Windows dependency timing" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
           "- vcpkg triplet: ${{ steps.deps.outputs.vcpkg_triplet }}" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
           "- vcpkg host triplet: ${{ steps.deps.outputs.vcpkg_host_triplet }}" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          "- Exact vcpkg binary cache hit: ${{ steps.windows-vcpkg-cache.outputs.cache-hit == 'true' }}" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
           "- Install manifest dependencies: ${{ steps.deps.outputs.dependency_install_seconds }}s" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append

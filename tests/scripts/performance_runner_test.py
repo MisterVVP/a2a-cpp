@@ -39,6 +39,53 @@ def load_runner_module():
 
 
 class PerformanceRunnerTest(unittest.TestCase):
+    def test_ci_profile_combines_old_workloads_and_c2048_in_one_report(self):
+        runner = load_runner_module()
+        legacy = self.make_result("inmemory", None, "wire_grpc", "grpc", 1, 10, 2)
+        legacy.update(scenario="GetTask_ExistingTask", client_execution_mode="sync", configured_requests=10,
+                      configured_duration_seconds=0)
+        pair = [dict(legacy, server_execution_mode=mode) for mode in COMPARISON_MODES]
+
+        def scalability_results(config, _wire):
+            return [dict(row, scenario=scenario, concurrency=2048, scalability_status="incomplete",
+                         scalability_signals=["concurrency_shortfall"], repetition=1, completed_in_window=5)
+                    for scenario in config.scenarios for row in pair]
+
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {}, clear=True), \
+             mock.patch.object(runner, "prepare_comparison_executables", return_value=Path("driver")) as prepare, \
+             mock.patch.object(runner, "collect_normal_results", return_value=(pair, None)) as normal, \
+             mock.patch.object(runner, "validate_normal_results"), \
+             mock.patch.object(runner, "collect_scalability_results", side_effect=scalability_results):
+            self.assertEqual(0, runner.main(["--profile", "ci", "--transports", "grpc", "--report-dir", directory]))
+            prepare.assert_called_once()
+            self.assertEqual([(1, 16, 64, 256), (1, 64), (1, 64)],
+                             [call.args[0].concurrency_levels for call in normal.call_args_list])
+            report_dir = Path(directory)
+            self.assertEqual({"results.json", "results.csv", "summary.md"}, {p.name for p in report_dir.iterdir()})
+            result = json.loads((report_dir / "results.json").read_text())
+            summary = (report_dir / "summary.md").read_text()
+            with (report_dir / "results.csv").open() as csv_file:
+                csv_workloads = {row["workload"] for row in csv.DictReader(csv_file)}
+
+        self.assertEqual({"baseline", "sustained", "task-creation", "scalability"}, csv_workloads)
+        self.assertEqual(14, len(result["results"]))
+        self.assertEqual(7, len(result["sync_async_comparisons"]))
+        self.assertEqual(1, summary.count("# A2A performance test summary"))
+        self.assertEqual(1, summary.count("## Sync / async server comparison"))
+        self.assertRegex(summary, r"\| scalability \| C2048 \| 8 \| \d+ \| \d+ \| 0 \| 8 \|")
+        self.assertIn("| scalability | GetTask_ExistingTask | grpc | inmemory | 2048 |", summary)
+
+    def test_ci_profile_requires_a_complete_set_of_scalability_coordinates(self):
+        runner = load_runner_module()
+        config = runner.parse_args(["--profile", "ci", "--transports", "grpc"])
+        scalability = dict(runner.ci_workloads(config))[runner.SCALABILITY_PROFILE]
+        rows = [dict(transport="grpc", scenario=scenario, server_execution_mode=mode, concurrency=2048)
+                for scenario in scalability.scenarios for mode in COMPARISON_MODES]
+        with self.assertRaisesRegex(ValueError, "every C2048 coordinate exactly once"):
+            runner.validate_ci_scalability_results(scalability, rows[:-1] + rows[:1])
+        with self.assertRaisesRegex(ValueError, "no successful operation completions"):
+            runner.validate_ci_scalability_results(scalability, rows)
+
     def test_scalability_profile_uses_duration_and_capacity_headroom(self):
         runner = load_runner_module()
         with mock.patch.dict(os.environ, {}, clear=True):
