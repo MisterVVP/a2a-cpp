@@ -89,17 +89,16 @@ features. [Registry baseline](https://github.com/microsoft/vcpkg/blob/664933b8d3
 
 ## Reproduce the upstream suite
 
-
-CI pins upstream TCK revision `5e6f37c2d38eb3d7684686243c34d365c83df49b`. Its
+CI pins upstream TCK revision `main`. Its
 vendored specification identifies A2A v1.0.1. The revision declares the expected
 `ContentTypeNotSupportedError` for `CORE-SEND-003`, accepts both JSON media types
 in the mandatory HTTP error structure check, and defaults to the v1.0.1 media
-type in its recommendation check. It requires Python 3.15 or newer. [Upstream TCK revision](https://github.com/a2aproject/a2a-tck/commit/5e6f37c2d38eb3d7684686243c34d365c83df49b)
+type in its recommendation check. It requires Python 3.15 or newer.
 
 ```bash
 # Check out the TCK and prepare Python dependencies.
 TCK_REPO=${TCK_REPO:-a2aproject/a2a-tck}
-TCK_REF=${TCK_REF:-5e6f37c2d38eb3d7684686243c34d365c83df49b}
+TCK_REF=${TCK_REF:-main}
 git clone --filter=blob:none --no-checkout "https://github.com/${TCK_REPO}.git" tck-repo
 git -C tck-repo fetch --depth 1 origin "${TCK_REF}"
 git -C tck-repo checkout --detach FETCH_HEAD

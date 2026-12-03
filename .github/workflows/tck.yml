@@ -11,7 +11,7 @@ on:
 
 env:
   TCK_REPO: a2aproject/a2a-tck
-  TCK_REF: 5e6f37c2d38eb3d7684686243c34d365c83df49b
+  TCK_REF: main
   TCK_TRANSPORTS: grpc,jsonrpc,http_json
   TCK_WORKDIR: tck-repo
   TCK_REPORT_DIR: tck-artifacts/reports
