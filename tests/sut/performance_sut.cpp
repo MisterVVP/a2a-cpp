@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Vladimir Pavlov <mistervvp@outlook.com> (https://github.com/MisterVVP)
 
+#include <atomic>
 #include <charconv>
 #include <chrono>
 #include <cstdlib>
 #include <exception>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string_view>
 
+#include "a2a/server/server_interceptor.h"
+#include "sut/performance_sut_constants.h"
 #include "sut/performance_sut_diagnostics.h"
 #include "sut/sut_runtime.h"
 
@@ -16,6 +20,11 @@ namespace {
 
 constexpr std::string_view kPerformanceSutName = "Performance SUT";
 constexpr auto kServerModeEnvironment = "A2A_PERF_SERVER_MODE";
+constexpr int kAdmissionMetricsEnabled = 1;
+constexpr auto kAdmissionMetricsEnvironment = "A2A_PERF_RECORD_ADMISSION";
+constexpr auto kAdmissionMetricsMarker = "A2A_PERFORMANCE_ADMISSION";
+constexpr auto kMeasuredAdmissionField = " measured=";
+constexpr auto kWarmupAdmissionField = " warmup=";
 constexpr auto kDelayEnvironment = "A2A_PERF_GET_TASK_DELAY_MS";
 constexpr auto kHttpPendingEnvironment = "A2A_PERF_HTTP_PENDING_LIMIT";
 constexpr auto kSyncHttpPendingEnvironment = "A2A_PERF_SYNC_HTTP_PENDING_LIMIT";
@@ -46,6 +55,32 @@ constexpr std::string_view kInMemoryBackend = "inmemory";
 constexpr std::string_view kSyncExecutor = "synchronous";
 constexpr std::string_view kNativeExecutor = "native_coroutine";
 constexpr std::string_view kBlockingExecutor = "blocking_adapter";
+
+class AdmissionMetrics final : public a2a::server::ServerInterceptor {
+ public:
+  a2a::core::Result<void> BeforeDispatch(const a2a::server::DispatchRequest& /*request*/,
+                                         a2a::server::RequestContext& context) override {
+    using namespace a2a::tests::sut;
+    const auto phase = context.client_headers.find(kPerformancePhaseHeader);
+    if (phase != context.client_headers.end()) {
+      if (phase->second == kPerformanceMeasuredPhase) {
+        measured_.fetch_add(1, std::memory_order_relaxed);
+      } else if (phase->second == kPerformanceWarmupPhase) {
+        warmup_.fetch_add(1, std::memory_order_relaxed);
+      }
+    }
+    return {};
+  }
+
+  void Report() const {
+    std::cerr << kAdmissionMetricsMarker << kMeasuredAdmissionField << measured_.load(std::memory_order_relaxed)
+              << kWarmupAdmissionField << warmup_.load(std::memory_order_relaxed) << '\n';
+  }
+
+ private:
+  std::atomic_int measured_{0};
+  std::atomic_int warmup_{0};
+};
 
 a2a::tests::sut::SutReadFixture ReadFixture(std::string_view mode) {
   using a2a::tests::sut::SutReadFixture;
@@ -111,7 +146,10 @@ int main(int argc, char** argv) noexcept {
         static_cast<std::size_t>(ReadLimit(kDispatcherThreadsEnvironment, kMaxDispatcherThreads));
     std::cerr << "A2A_PERFORMANCE_MODE server=" << mode << " executor=" << executor << '\n';
     a2a::tests::sut::PerformanceSutDiagnostics diagnostics;
-    return a2a::tests::sut::RunSutRuntime(
+    const auto admission = ReadLimit(kAdmissionMetricsEnvironment, kAdmissionMetricsEnabled) == kAdmissionMetricsEnabled
+                               ? std::make_shared<AdmissionMetrics>()
+                               : nullptr;
+    const int status = a2a::tests::sut::RunSutRuntime(
         argc, argv,
         {.display_name = kPerformanceSutName,
          .observer = &diagnostics,
@@ -131,7 +169,12 @@ int main(int argc, char** argv) noexcept {
          .ingress =
              ingress == kSharedIngress ? a2a::tests::sut::SutIngress::kShared : a2a::tests::sut::SutIngress::kSeparate,
          .seed_pipeline_task = ReadLimit(kSeedPipelineEnvironment, kSeedPipelineEnabled) == kSeedPipelineEnabled,
-         .report_topology = true});
+         .report_topology = true,
+         .measurement_interceptor = admission});
+    if (admission) {
+      admission->Report();
+    }
+    return status;
   } catch (const std::exception& ex) {
     std::cerr << "Unhandled performance SUT exception: " << ex.what() << '\n';
     return 1;

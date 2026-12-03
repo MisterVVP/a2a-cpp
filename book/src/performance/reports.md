@@ -36,7 +36,9 @@ CI labels its short coverage runs `baseline`. The `sustained` rows use at least
 requests per configuration. It uses both client APIs and server modes on all
 three transports at concurrency 1 and 64. The `scalability` rows cover C2048
 with the bounded async client. Their detailed table includes incomplete
-measurements, actual outstanding requests, and failure signals.
+measurements, client-side outstanding requests, server admissions, and failure
+signals. Long-lived subscriptions use mean and peak established streams,
+first-event p50/p95/p99, and process resources in this table.
 
 The throughput ratio is **async divided by sync**: above 1 is a gain,
 below 1 a regression, near 1 parity. With explicit local repetitions, latency

@@ -299,6 +299,9 @@ int RunAsync(SutAgent& agent, const SutServerConfig& config, const SutRuntimeOpt
   server::engine::AsyncDispatcherOptions execution;
   execution.agent_card_provider = agent.card_provider();
   execution.interceptors = {agent.interceptor()};
+  if (options.measurement_interceptor) {
+    execution.interceptors.push_back(options.measurement_interceptor);
+  }
   execution.security_policy = agent.security_policy();
   execution.task_store = agent.task_store();
   return WithDispatcher(std::make_shared<SutCoroutineExecutor>(agent, options.get_task_delay), std::move(execution),
@@ -343,6 +346,9 @@ int RunSutRuntime(int argc, char** argv, const SutRuntimeOptions& options) {
     return RunAsync(agent, config.value(), options);
   }
 #endif
+  if (options.measurement_interceptor) {
+    agent.dispatcher().AddInterceptor(options.measurement_interceptor);
+  }
   server::ServerBindings bindings(agent.dispatcher(), agent.agent_card(), BindingOptions());
   TckHttpServer http(config.value().listener.host, config.value().listener.port, bindings.http_mux(), options.observer,
                      {.connections = options.http_connection_limit, .requests = options.http_pending_limit});

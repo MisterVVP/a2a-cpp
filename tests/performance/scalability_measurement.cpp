@@ -9,12 +9,16 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <future>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <queue>
 #include <string>
+#if defined(__linux__)
+#include <ctime>
+#endif
 #include <utility>
 #include <vector>
 
@@ -35,56 +39,90 @@ constexpr auto kDispatcherAdmission = "Async dispatcher capacity exceeded";
 constexpr auto kDispatcherPending = "Async dispatcher coroutine capacity exceeded";
 constexpr auto kAsyncOperationCapacity = "async operation capacity exceeded";
 constexpr auto kHttpClientCapacity = "HTTP async request capacity exceeded";
+constexpr std::size_t kMaxErrorSamples = 8;
 constexpr int kMaxAttempts = std::numeric_limits<int>::max();
 
-enum class Outcome : std::uint8_t { kSuccess, kOverload, kClientError, kResourceError, kDeadline, kOtherError };
 enum class NoticeKind : std::uint8_t { kFirstEvent, kComplete };
 
-Outcome Classify(const core::Error& error, bool submission) {
+ErrorClass Classify(const core::Error& error, bool submission) {
   const auto message = error.message();
+  if (message == kGrpcThreadpoolExhausted) {
+    return ErrorClass::kServerResource;
+  }
   if (message.find(kTooManyFiles) != std::string_view::npos ||
       message.find(kResourceUnavailable) != std::string_view::npos ||
-      message.find(kOutOfMemory) != std::string_view::npos || message == kGrpcThreadpoolExhausted) {
-    return Outcome::kResourceError;
+      message.find(kOutOfMemory) != std::string_view::npos) {
+    return ErrorClass::kResource;
   }
   if (submission || message == kAsyncOperationCapacity || message == kHttpClientCapacity) {
-    return Outcome::kClientError;
+    return ErrorClass::kClient;
   }
   const bool grpc = error.transport() == kGrpcTransport;
   if (error.http_status() == core::http::kStatusServiceUnavailable ||
       error.http_status() == core::http::kStatusTooManyRequests || (grpc && error.protocol_code() == kGrpcOverload) ||
       message == kDispatcherAdmission || message == kDispatcherPending) {
-    return Outcome::kOverload;
+    return ErrorClass::kOverload;
   }
   if (error.protocol_code() == core::AsyncHandle::kDeadlineExceeded ||
       (grpc && error.protocol_code() == kGrpcDeadline)) {
-    return Outcome::kDeadline;
+    return ErrorClass::kDeadline;
   }
-  return Outcome::kOtherError;
+  return ErrorClass::kOther;
 }
 
 struct Notice final {
   std::size_t lane;
   NoticeKind kind;
   Time time;
-  Outcome outcome = Outcome::kSuccess;
   int events = 0;
   Time first_event = Time::min();
+  bool failed = false;
+  bool submission_failed = false;
+  std::optional<core::Error> error = std::nullopt;
+};
+
+class PeakCount final {
+ public:
+  void Add() noexcept {
+    const auto count = current_.fetch_add(1, std::memory_order_relaxed) + 1;
+    auto peak = peak_.load(std::memory_order_relaxed);
+    while (count > peak && !peak_.compare_exchange_weak(peak, count, std::memory_order_relaxed)) {
+    }
+  }
+
+  void Remove() noexcept { current_.fetch_sub(1, std::memory_order_relaxed); }
+
+  [[nodiscard]] int peak() const noexcept { return peak_.load(std::memory_order_relaxed); }
+
+ private:
+  std::atomic_int current_{0};
+  std::atomic_int peak_{0};
+};
+
+struct ClientConcurrency final {
+  PeakCount outstanding;
+  PeakCount established;
 };
 
 class NoticeQueue final {
  public:
-  void Begin() {
-    std::lock_guard lock(mutex_);
-    peak_ = std::max(peak_, ++outstanding_);
-  }
+  NoticeQueue(std::shared_ptr<ClientConcurrency> counts, Time deadline, bool subscription)
+      : counts_(std::move(counts)), deadline_(deadline), subscription_(subscription) {}
+
+  void Begin() { counts_->outstanding.Add(); }
 
   void Push(Notice notice) {
     std::lock_guard lock(mutex_);
-    if (notice.kind == NoticeKind::kComplete) {
-      --outstanding_;
+    if (notice.kind == NoticeKind::kFirstEvent && notice.time < deadline_) {
+      counts_->established.Add();
     }
-    queue_.push_back(notice);
+    if (notice.kind == NoticeKind::kComplete) {
+      counts_->outstanding.Remove();
+      if (notice.first_event < deadline_ && notice.first_event != Time::min() && subscription_) {
+        counts_->established.Remove();
+      }
+    }
+    queue_.push_back(std::move(notice));
     ready_.notify_one();
   }
 
@@ -96,20 +134,30 @@ class NoticeQueue final {
     } else if (!ready_.wait_until(lock, deadline, pending)) {
       return std::nullopt;
     }
-    const auto notice = queue_.front();
+    auto notice = std::move(queue_.front());
     queue_.pop_front();
     return notice;
   }
 
-  [[nodiscard]] int peak() const noexcept { return peak_; }
-
  private:
+  const std::shared_ptr<ClientConcurrency> counts_;
+  const Time deadline_;
+  const bool subscription_;
   std::mutex mutex_;
   std::condition_variable ready_;
   std::deque<Notice> queue_;
-  int outstanding_ = 0;
-  int peak_ = 0;
 };
+
+double ThreadCpuSeconds() {
+#if defined(__linux__)
+  timespec usage{};
+  if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &usage) == 0) {
+    return static_cast<double>(usage.tv_sec) +
+           std::chrono::duration<double>(std::chrono::nanoseconds(usage.tv_nsec)).count();
+  }
+#endif
+  return 0.0;
+}
 
 class StreamAttempt final : public client::StreamObserver {
  public:
@@ -125,18 +173,20 @@ class StreamAttempt final : public client::StreamObserver {
     }
   }
 
-  void OnError(const core::Error& error) override { Finish(Classify(error, false)); }
+  void OnError(const core::Error& error) override { Finish(true, &error); }
 
-  void OnCompleted() override { Finish(!subscription_ && events_ > 0 ? Outcome::kSuccess : Outcome::kOtherError); }
+  void OnCompleted() override { Finish(subscription_ || events_ == 0); }
 
-  void Finish(Outcome outcome) {
+  void Finish(bool failed, const core::Error* error = nullptr, bool submission_failed = false) {
     if (!finished_.exchange(true, std::memory_order_relaxed)) {
       queue_.Push({.lane = lane_,
                    .kind = NoticeKind::kComplete,
                    .time = Clock::now(),
-                   .outcome = outcome,
                    .events = events_,
-                   .first_event = first_event_});
+                   .first_event = first_event_,
+                   .failed = failed,
+                   .submission_failed = submission_failed,
+                   .error = error != nullptr ? std::optional(*error) : std::nullopt});
     }
   }
 
@@ -161,42 +211,48 @@ struct Hold final {
   bool operator<(const Hold& other) const { return expires > other.expires; }
 };
 
-void CountError(ScalabilityResult& result, Outcome outcome) {
+void RecordSample(ErrorStats& stats, core::Error error, int count) {
+  const auto found = std::ranges::find_if(stats.samples, [&](const ErrorSample& sample) {
+    return sample.error.code() == error.code() && sample.error.transport() == error.transport() &&
+           sample.error.protocol_code() == error.protocol_code() && sample.error.http_status() == error.http_status() &&
+           sample.error.message() == error.message();
+  });
+  if (found != stats.samples.end()) {
+    found->count += count;
+  } else if (stats.samples.size() < kMaxErrorSamples) {
+    stats.samples.push_back({.error = std::move(error), .count = count});
+  }
+}
+
+void CountError(ScalabilityResult& result, Notice& notice) {
   ++result.result.errors;
-  switch (outcome) {
-    case Outcome::kOverload:
-      ++result.overload_errors;
-      break;
-    case Outcome::kClientError:
-      ++result.client_errors;
-      break;
-    case Outcome::kResourceError:
-      ++result.resource_errors;
-      break;
-    case Outcome::kDeadline:
-      ++result.deadline_errors;
-      break;
-    default:
-      ++result.other_errors;
-      break;
+  const auto category = notice.error ? Classify(*notice.error, notice.submission_failed) : ErrorClass::kOther;
+  auto& stats = result.errors[static_cast<std::size_t>(category)];
+  ++stats.count;
+  if (notice.error) {
+    RecordSample(stats, std::move(*notice.error), 1);
   }
 }
 
 class Measurement final {
  public:
   Measurement(const ScalabilityMeasurementOptions& options,
-              const std::vector<std::unique_ptr<client::A2AClient>>& clients, const client::CallOptions& call_options)
+              const std::vector<std::unique_ptr<client::A2AClient>>& clients, const client::CallOptions& call_options,
+              Time deadline, const std::shared_ptr<ClientConcurrency>& counts, int coordinator)
       : options_(options),
         clients_(clients),
         call_options_(call_options),
         subscription_(options.scenario == kScenarioLongLivedSubscription),
+        deadline_(deadline),
+        coordinator_(coordinator),
+        queue_(std::make_shared<NoticeQueue>(counts, deadline, subscription_)),
         lanes_(static_cast<std::size_t>(options.concurrency)) {
+    message_prefix_.append(std::to_string(coordinator_));
     request_.set_id(std::string(options.task_id));
-    result_.result.scenario = options.scenario;
   }
 
   ScalabilityResult Run() {
-    deadline_ = Clock::now() + std::chrono::duration_cast<Clock::duration>(options_.duration);
+    const auto cpu_start = ThreadCpuSeconds();
     for (std::size_t lane = 0; lane < lanes_.size(); ++lane) {
       Start(lane);
     }
@@ -204,10 +260,11 @@ class Measurement final {
       const auto expiry = holds_.empty() ? Time::max() : holds_.top().expires;
       if (expiry <= Clock::now()) {
         CancelHeld();
-      } else if (const auto notice = queue_->Next(expiry)) {
+      } else if (auto notice = queue_->Next(expiry)) {
         Process(*notice);
       }
     }
+    result_.coordinator_cpu_seconds = ThreadCpuSeconds() - cpu_start;
     return Summarize();
   }
 
@@ -227,7 +284,9 @@ class Measurement final {
     ++attempts_;
     ++active_;
     queue_->Begin();
-    auto& client = *clients_[index % clients_.size()];
+    const auto client_index =
+        (index * static_cast<std::size_t>(options_.coordinators)) + static_cast<std::size_t>(coordinator_);
+    auto& client = *clients_[client_index % clients_.size()];
     if (options_.scenario == kScenarioSendStreamingMessageFiniteStream || subscription_) {
       StartStream(index, client, lane);
     } else {
@@ -242,27 +301,29 @@ class Measurement final {
           queue->Push({.lane = index,
                        .kind = NoticeKind::kComplete,
                        .time = Clock::now(),
-                       .outcome = result.ok() ? Outcome::kSuccess : Classify(result.error(), false)});
+                       .failed = !result.ok(),
+                       .error = result.ok() ? std::nullopt : std::optional(result.error())});
         },
         call_options_);
     if (!started.ok()) {
       queue_->Push({.lane = index,
                     .kind = NoticeKind::kComplete,
                     .time = Clock::now(),
-                    .outcome = Classify(started.error(), true)});
+                    .failed = true,
+                    .submission_failed = true,
+                    .error = started.error()});
     }
   }
 
   void StartStream(std::size_t index, client::A2AClient& client, Lane& lane) {
     lane.observer = std::make_unique<StreamAttempt>(*queue_, index, subscription_);
-    auto started = subscription_
-                       ? client.SubscribeTask(request_, *lane.observer, call_options_)
-                       : client.SendStreamingMessage(MakeSendRequest(BuildId(options_.message_prefix, attempts_)),
-                                                     *lane.observer, call_options_);
+    auto started = subscription_ ? client.SubscribeTask(request_, *lane.observer, call_options_)
+                                 : client.SendStreamingMessage(MakeSendRequest(BuildId(message_prefix_, attempts_)),
+                                                               *lane.observer, call_options_);
     if (started.ok()) {
       lane.stream = std::move(started.value());
     } else {
-      lane.observer->Finish(Classify(started.error(), true));
+      lane.observer->Finish(true, &started.error(), true);
     }
   }
 
@@ -271,13 +332,13 @@ class Measurement final {
     holds_.pop();
     auto& lane = lanes_[hold.lane];
     if (lane.stream) {
-      const auto outcome = lane.stream->IsActive() ? Outcome::kSuccess : Outcome::kOtherError;
+      const bool active = lane.stream->IsActive();
       lane.stream->Cancel();
-      lane.observer->Finish(outcome);
+      lane.observer->Finish(!active);
     }
   }
 
-  void Process(const Notice& notice) {
+  void Process(Notice& notice) {
     auto& lane = lanes_[notice.lane];
     if (notice.kind == NoticeKind::kFirstEvent) {
       holds_.push({.expires = std::max(deadline_, notice.time + options_.stream_hold), .lane = notice.lane});
@@ -292,7 +353,7 @@ class Measurement final {
     }
   }
 
-  void Account(const Notice& notice, Time started) {
+  void Account(Notice& notice, Time started) {
     const auto clipped_end = std::min(notice.time, deadline_);
     outstanding_seconds_ += std::chrono::duration<double>(clipped_end - started).count();
     if (subscription_ && notice.first_event < clipped_end && notice.events > 0) {
@@ -301,8 +362,12 @@ class Measurement final {
     auto& result = result_.result;
     ++result.operations;
     result.event_count += notice.events;
-    if (notice.outcome != Outcome::kSuccess) {
-      CountError(result_, notice.outcome);
+    if (notice.events > 0 && (subscription_ || !notice.failed)) {
+      result.first_event_latencies.push_back(
+          std::chrono::duration<double, std::milli>(notice.first_event - started).count());
+    }
+    if (notice.failed) {
+      CountError(result_, notice);
       return;
     }
     ++result.success;
@@ -313,23 +378,14 @@ class Measurement final {
     const auto elapsed = std::chrono::duration<double, std::milli>(notice.time - started).count();
     result.latencies.push_back(elapsed);
     if (notice.events > 0) {
-      result.first_event_latencies.push_back(
-          std::chrono::duration<double, std::milli>(notice.first_event - started).count());
       result.completion_latencies.push_back(elapsed);
     }
   }
 
   ScalabilityResult Summarize() {
     const auto duration = options_.duration.count();
-    auto& result = result_.result;
-    result.measured_duration_seconds = duration;
-    result.throughput = static_cast<double>(result_.completed_in_window) / duration;
     result_.mean_outstanding = outstanding_seconds_ / duration;
     result_.mean_established = established_seconds_ / duration;
-    result_.peak_outstanding = queue_->peak();
-    std::ranges::sort(result.latencies);
-    std::ranges::sort(result.first_event_latencies);
-    std::ranges::sort(result.completion_latencies);
     return std::move(result_);
   }
 
@@ -338,21 +394,77 @@ class Measurement final {
   const client::CallOptions& call_options_;
   const bool subscription_;
   lf::a2a::v1::GetTaskRequest request_;
-  const std::shared_ptr<NoticeQueue> queue_ = std::make_shared<NoticeQueue>();
+  const Time deadline_;
+  const int coordinator_;
+  std::string message_prefix_{options_.message_prefix};
+  const std::shared_ptr<NoticeQueue> queue_;
   std::vector<Lane> lanes_;
   std::priority_queue<Hold> holds_;
-  Time deadline_;
   int attempts_ = 0;
   int active_ = 0;
   double outstanding_seconds_ = 0.0;
   double established_seconds_ = 0.0;
   ScalabilityResult result_;
 };
+void AppendLatencies(std::vector<double>& all, const std::vector<double>& local) {
+  all.insert(all.end(), local.begin(), local.end());
+}
+
+void Merge(ScalabilityResult& all, ScalabilityResult& local) {
+  all.completed_in_window += local.completed_in_window;
+  all.mean_outstanding += local.mean_outstanding;
+  all.mean_established += local.mean_established;
+  all.request_limit_reached |= local.request_limit_reached;
+  all.coordinator_cpu_seconds += local.coordinator_cpu_seconds;
+  all.busiest_coordinator_cpu_seconds = std::max(all.busiest_coordinator_cpu_seconds, local.coordinator_cpu_seconds);
+  for (std::size_t index = 0; index < all.errors.size(); ++index) {
+    all.errors[index].count += local.errors[index].count;
+    for (auto& sample : local.errors[index].samples) {
+      RecordSample(all.errors[index], std::move(sample.error), sample.count);
+    }
+  }
+  all.result.operations += local.result.operations;
+  all.result.success += local.result.success;
+  all.result.errors += local.result.errors;
+  all.result.event_count += local.result.event_count;
+  AppendLatencies(all.result.latencies, local.result.latencies);
+  AppendLatencies(all.result.first_event_latencies, local.result.first_event_latencies);
+  AppendLatencies(all.result.completion_latencies, local.result.completion_latencies);
+}
 }  // namespace
 
 ScalabilityResult MeasureScalability(const ScalabilityMeasurementOptions& options,
                                      const std::vector<std::unique_ptr<client::A2AClient>>& clients,
                                      const client::CallOptions& call_options) {
-  return Measurement(options, clients, call_options).Run();
+  const auto deadline = Clock::now() + std::chrono::duration_cast<Clock::duration>(options.duration);
+  const auto counts = std::make_shared<ClientConcurrency>();
+  const auto measure = [&](int coordinator) {
+    auto local = options;
+    local.concurrency =
+        options.concurrency / options.coordinators + (coordinator < options.concurrency % options.coordinators ? 1 : 0);
+    local.requests =
+        options.requests / options.coordinators + (coordinator < options.requests % options.coordinators ? 1 : 0);
+    return Measurement(local, clients, call_options, deadline, counts, coordinator).Run();
+  };
+  std::vector<std::future<ScalabilityResult>> workers;
+  workers.reserve(static_cast<std::size_t>(options.coordinators - 1));
+  for (int coordinator = 1; coordinator < options.coordinators; ++coordinator) {
+    workers.push_back(std::async(std::launch::async, measure, coordinator));
+  }
+  auto result = measure(0);
+  result.busiest_coordinator_cpu_seconds = result.coordinator_cpu_seconds;
+  for (auto& worker : workers) {
+    auto partial = worker.get();
+    Merge(result, partial);
+  }
+  result.result.scenario = options.scenario;
+  result.result.measured_duration_seconds = options.duration.count();
+  result.result.throughput = static_cast<double>(result.completed_in_window) / options.duration.count();
+  result.peak_outstanding = counts->outstanding.peak();
+  result.peak_established = counts->established.peak();
+  std::ranges::sort(result.result.latencies);
+  std::ranges::sort(result.result.first_event_latencies);
+  std::ranges::sort(result.result.completion_latencies);
+  return result;
 }
 }  // namespace a2a::tests::performance

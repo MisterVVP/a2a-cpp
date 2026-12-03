@@ -92,19 +92,24 @@ CI_PROFILE = "ci"
 CI_BASELINE_WORKLOAD = "baseline"
 CI_SCALABILITY_CONCURRENCY = 2048
 SCALABILITY_PROFILE = "scalability"
-SCALABILITY_CONCURRENCY = (256, 512, 1024, 2048, 4096)
+SCALABILITY_CONCURRENCY = (256, 512, 1024, 2048, 4096, 8192)
+SCALABILITY_FINITE_STREAM = "SendStreamingMessage_FiniteStream"
 SCALABILITY_SUSPENDED = "GetTask_Suspended"
 SCALABILITY_SUBSCRIPTIONS = "SubscribeToTask_LongLived"
 SCALABILITY_SCENARIOS = ("GetTask_ExistingTask", SCALABILITY_SUSPENDED,
-                         "SendStreamingMessage_FiniteStream", SCALABILITY_SUBSCRIPTIONS)
+                         SCALABILITY_FINITE_STREAM, SCALABILITY_SUBSCRIPTIONS)
 SCALABILITY_MAX_LIMIT = 65536
 SCALABILITY_DEFAULT_DURATION = 15.0
 SCALABILITY_DEFAULT_HOLD_MS = 5000
 SCALABILITY_DEFAULT_SHARD_SIZE = 64
 SCALABILITY_DEFAULT_SUSPENDED_MS = 50
+SCALABILITY_PENDING_SLOTS_PER_LANE = 4
 SCALABILITY_MIN_UTILIZATION = 0.9
 SCALABILITY_MAX_RATE_GROWTH = 1.1
 SCALABILITY_MIN_LATENCY_GROWTH = 1.2
+SCALABILITY_ERROR_FIELDS = ("overload_errors", "resource_errors", "client_errors", "deadline_errors", "other_errors",
+                            "server_resource_errors")
+SCALABILITY_ADMISSION_PATTERN = re.compile(r"^A2A_PERFORMANCE_ADMISSION measured=(\d+) warmup=(\d+)$", re.MULTILINE)
 SCALABILITY_RESOURCE_MESSAGES = ("too many open files", "cannot allocate memory", "out of memory",
                                  "resource temporarily unavailable", "could not start a connection thread",
                                  "cannot assign requested address", "pthread_create failed", "std::bad_alloc")
@@ -114,7 +119,11 @@ SCALABILITY_ROW_FIELDS = ("scalability_status", "scalability_signals", "failure"
                           "deadline_errors", "other_errors", "warmup_errors", "request_limit_reached", "fixture_failed",
                           "fd_soft_limit", "fd_required", "client_shard_size", "suspended_ms", "http_connection_limit",
                           "http_pending_limit", "dispatcher_admission_limit", "dispatcher_pending_limit",
-                          "first_event_p99_ms")
+                          "peak_established_subscriptions", "server_admitted_requests", "server_admitted_warmup_requests",
+                          "server_resource_errors", "server_resource_log", "host_resource_events", "client_coordinators",
+                          "client_coordinator_cpu_seconds", "client_busiest_coordinator_cpu_seconds",
+                          "warmup_operations", "warmup_scenario", "warmup_error_breakdown",
+                          "measurement_error_breakdown", "first_event_p99_ms")
 POSTGRES_WRITE_SCENARIOS = (
     TASK_CREATION_SCENARIO,
     "SendMessage_FollowUpExistingTask",
@@ -224,9 +233,16 @@ class ScalabilitySettings:
     dispatcher_pending_limit: int
     client_shard_size: int
     suspended_ms: int
+    client_coordinators: int | None = None
+
+    def coordinators_for(self, scenario: str, transport: str, concurrency: int) -> int:
+        if self.client_coordinators is not None:
+            return self.client_coordinators
+        return min(concurrency, 2) if scenario == SCALABILITY_FINITE_STREAM and transport != "grpc" else 1
 
     def sut_environment(self, scenario: str) -> dict[str, str]:
         return {
+            "A2A_PERF_RECORD_ADMISSION": "1",
             "A2A_PERF_HTTP_CONNECTION_LIMIT": str(self.http_connection_limit),
             "A2A_PERF_HTTP_PENDING_LIMIT": str(self.http_pending_limit),
             "A2A_PERF_SYNC_HTTP_PENDING_LIMIT": str(self.http_pending_limit),
@@ -831,7 +847,8 @@ def wire_command(config: RunnerConfig, wire_driver: Path, transport: str, store_
         "--stream-hold-ms", str(getattr(config, "stream_hold_ms", 0)), "--scenarios", scenario,
     ]
     if getattr(config, "scalability", None):
-        command.extend(("--client-shard-size", str(config.scalability.client_shard_size)))
+        command.extend(("--client-shard-size", str(config.scalability.client_shard_size),
+                        "--client-coordinators", str(config.scalability.coordinators_for(scenario, transport, concurrency))))
     return command
 
 
@@ -1024,6 +1041,7 @@ def add_scalability_options(parser: argparse.ArgumentParser) -> None:
     group.add_argument("--dispatcher-admission-limit", type=int)
     group.add_argument("--dispatcher-pending-limit", type=int)
     group.add_argument("--client-shard-size", type=int, default=SCALABILITY_DEFAULT_SHARD_SIZE)
+    group.add_argument("--client-coordinators", type=int)
     group.add_argument("--suspended-ms", type=int, default=SCALABILITY_DEFAULT_SUSPENDED_MS)
 
 
@@ -1033,15 +1051,19 @@ def parse_scalability_config(args: argparse.Namespace) -> RunnerConfig:
     if max(levels) > SCALABILITY_MAX_LIMIT:
         raise ValueError(f"scalability concurrency levels must be at most {SCALABILITY_MAX_LIMIT}")
     capacity = min(2 * max(levels), SCALABILITY_MAX_LIMIT)
-    limits = tuple(value if value is not None else int(os.environ.get(env_name, capacity)) for value, env_name in (
-        (args.http_connection_limit, "A2A_PERF_HTTP_CONNECTION_LIMIT"),
-        (args.http_pending_limit, "A2A_PERF_HTTP_PENDING_LIMIT"),
-        (args.dispatcher_admission_limit, "A2A_PERF_DISPATCHER_ADMISSION_LIMIT"),
-        (args.dispatcher_pending_limit, "A2A_PERF_DISPATCHER_PENDING_LIMIT")))
+    pending_capacity = min(SCALABILITY_PENDING_SLOTS_PER_LANE * max(levels), SCALABILITY_MAX_LIMIT)
+    limits = tuple(value if value is not None else int(os.environ.get(env_name, default))
+                   for value, env_name, default in (
+                       (args.http_connection_limit, "A2A_PERF_HTTP_CONNECTION_LIMIT", capacity),
+                       (args.http_pending_limit, "A2A_PERF_HTTP_PENDING_LIMIT", capacity),
+                       (args.dispatcher_admission_limit, "A2A_PERF_DISPATCHER_ADMISSION_LIMIT", capacity),
+                       (args.dispatcher_pending_limit, "A2A_PERF_DISPATCHER_PENDING_LIMIT", pending_capacity)))
     if not all(0 < limit <= SCALABILITY_MAX_LIMIT for limit in limits):
         raise ValueError(f"scalability limits must be in [1, {SCALABILITY_MAX_LIMIT}]")
     if not 1 <= args.client_shard_size <= 512 or not 1 <= args.suspended_ms <= 1000:
         raise ValueError("scalability requires a client shard size of 1–512 and a suspension of 1–1000 ms")
+    if args.client_coordinators is not None and not 1 <= args.client_coordinators <= min(8, min(levels)):
+        raise ValueError("scalability client coordinators must be between 1 and 8 and at most the smallest concurrency")
     duration = SCALABILITY_DEFAULT_DURATION if args.duration_seconds is None else args.duration_seconds
     hold = SCALABILITY_DEFAULT_HOLD_MS if args.stream_hold_ms is None else args.stream_hold_ms
     if not 0 < duration <= 3600 or not 0 <= args.warmup_seconds <= 3600 or not 0 < hold <= 600_000:
@@ -1069,7 +1091,7 @@ def parse_scalability_config(args: argparse.Namespace) -> RunnerConfig:
         postgres_pool_sizes=(), server_modes=SERVER_MODES, client_modes=("async",), client_mode="async",
         stream_hold_ms=hold, cpu_placement=args.cpu_placement,
         scalability=ScalabilitySettings(*limits, client_shard_size=args.client_shard_size,
-                                        suspended_ms=args.suspended_ms),
+                                        suspended_ms=args.suspended_ms, client_coordinators=args.client_coordinators),
     )
 
 
@@ -1302,6 +1324,8 @@ def write_csv(results: list[dict[str, object]], csv_path: Path) -> None:
                 row.update({name: result.get(name) for name in SCALABILITY_ROW_FIELDS})
                 row["scalability_signals"] = ", ".join(result["scalability_signals"])
                 row["first_event_p99_ms"] = first_event_latency.get("p99")
+                for name in ("warmup_error_breakdown", "measurement_error_breakdown", "host_resource_events"):
+                    row[name] = json.dumps(row[name]) if row[name] is not None else ""
             writer.writerow(row)
 
 
@@ -1513,37 +1537,55 @@ def append_streaming_latency_rollup(lines: list[str], results: list[dict[str, ob
     append_collapsible_end(lines)
 
 
+def scalability_metric(row: dict[str, object], name: str) -> str:
+    value = row.get(name)
+    return "—" if value is None else f"{float(value):.2f}"
+
+
+def scalability_latency(row: dict[str, object], field: str) -> str:
+    return " / ".join(format_latency_percentile(row, field, percentile) for percentile in ("p50", "p95", "p99"))
+
+
 def append_scalability_markdown(lines: list[str], results: list[dict[str, object]], *, collapsible: bool = False) -> None:
     lines.extend([
         "", "## Scalability measurements", "",
-        "Throughput counts successful completions inside the measurement window. Request counts and latency include drain.",
-        "Outstanding requests are measured from client submission to completion. Established subscriptions exclude setup.",
+        "Outstanding counts client submissions awaiting completion. Server admissions count tagged requests that reached "
+        "the dispatch pipeline. A request can still be queued on the client or rejected before dispatch.",
+        "Mean established counts the subscriptions that delivered a first event and remained open during the window. "
+        "Throughput counts successful unary and finite-stream completions in the window. Errors and latency include drain.",
+        "The raw rows include separate warmup and measurement error breakdowns.",
     ])
     if collapsible:
-        append_collapsible_start(lines, "Show outstanding requests, resources and status by coordinate")
+        append_collapsible_start(lines, "Show outstanding requests, admissions, resources and status by coordinate")
     lines.extend(["",
-        "| Scenario | Transport | Server | C | Rep | Status | Mean / peak outstanding | Mean established | Ops/s | "
-        "p50 / p95 / p99 ms | First event p99 ms | Errors / warmup | Server / client CPU s | "
-        "Server / client peak RSS KiB | Server / client peak threads | Signals |",
-        "| --- | --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+        "| Scenario | Transport | Server | C | Rep | Status | Mean / peak established | "
+        "First event p50 / p95 / p99 ms | Server / client CPU s | Server / client peak RSS KiB | "
+        "Server / client peak threads | Client mean / peak outstanding | Server admitted | Ops/s | "
+        "Total p50 / p95 / p99 ms | Errors / warmup | Overload / server resource errors | Signals |",
+        "| --- | --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | "
+        "---: | ---: | ---: | ---: | --- |",
     ])
     for row in results:
         def metric(name: str) -> str:
-            value = row.get(name)
-            return "—" if value is None else f"{float(value):.2f}"
+            return scalability_metric(row, name)
 
-        latency = " / ".join(f"{row['latency_ms'][p]:.3f}" for p in ("p50", "p95", "p99")) if row["success"] else "—"
+        subscriptions = row["scenario"] == SCALABILITY_SUBSCRIPTIONS
+        latency = scalability_latency(row, "latency_ms") if row["success"] and not subscriptions else "—"
+        throughput = metric("throughput_ops_per_sec") if not subscriptions else "—"
+        established = (f"{metric('mean_established_subscriptions')} / {metric('peak_established_subscriptions')}"
+                       if subscriptions else "—")
         signals = ", ".join(row["scalability_signals"]) or "—"
         lines.append(
             f"| {row['scenario']} | {row['transport']} | {row['server_execution_mode']} | {row['concurrency']} | "
-            f"{row['repetition']} | {row['scalability_status']} | {metric('mean_outstanding_requests')} / "
-            f"{metric('peak_outstanding_requests')} | {metric('mean_established_subscriptions')} | "
-            f"{metric('throughput_ops_per_sec')} | {latency} | "
-            f"{format_latency_percentile(row, FIRST_EVENT_LATENCY_FIELD, 'p99')} | "
-            f"{row['errors']} / {row.get('warmup_errors', 0)} | "
+            f"{row['repetition']} | {row['scalability_status']} | {established} | "
+            f"{scalability_latency(row, FIRST_EVENT_LATENCY_FIELD)} | "
             f"{metric('server_cpu_seconds')} / {metric('client_cpu_seconds')} | "
             f"{metric('server_peak_rss_kib')} / {metric('client_peak_rss_kib')} | "
-            f"{metric('server_peak_threads')} / {metric('client_peak_threads')} | {signals} |"
+            f"{metric('server_peak_threads')} / {metric('client_peak_threads')} | "
+            f"{metric('mean_outstanding_requests')} / {metric('peak_outstanding_requests')} | "
+            f"{row.get('server_admitted_requests', '—')} | {throughput} | {latency} | "
+            f"{row['errors']} / {row.get('warmup_errors', 0)} | "
+            f"{row.get('overload_errors', '—')} / {row.get('server_resource_errors', '—')} | {signals} |"
         )
     if collapsible:
         append_collapsible_end(lines)
@@ -1925,7 +1967,7 @@ def sync_async_comparisons(results: list[dict[str, object]], repetitions: int) -
               "client_execution_mode", "configured_requests", "configured_duration_seconds", "stream_hold_ms", "workload")
     groups: dict[tuple, dict[str, list[dict[str, object]]]] = {}
     for row in results:
-        if row.get("transport_path") == "in_process":
+        if row.get("transport_path") == "in_process" or row["scenario"] == SCALABILITY_SUBSCRIPTIONS:
             continue
         key = tuple(row.get(field) for field in fields)
         groups.setdefault(key, {}).setdefault(str(row.get("server_execution_mode", "sync")), []).append(row)
@@ -2099,12 +2141,13 @@ def run_with_progress(label: str, runner: Callable[[], list[dict[str, object]]],
 
 def fd_capacity(concurrency: int, transport: str, shard_size: int) -> tuple[int | None, int]:
     sockets = concurrency if transport != "grpc" else math.ceil(concurrency / shard_size)
-    required = 2 * sockets + 128
+    required = sockets + 128
+    target = 2 * sockets + 128
     if resource is None or not hasattr(resource, "RLIMIT_NOFILE"):
         return None, required
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-    if soft != resource.RLIM_INFINITY and soft < required:
-        available = required if hard == resource.RLIM_INFINITY else min(required, hard)
+    if soft != resource.RLIM_INFINITY and soft < target:
+        available = target if hard == resource.RLIM_INFINITY else min(target, hard)
         try:
             resource.setrlimit(resource.RLIMIT_NOFILE, (available, hard))
         except (ValueError, OSError):
@@ -2126,10 +2169,19 @@ def resource_event_counts() -> dict[str, int]:
 
 def scalability_signals(row: dict[str, object], resource_exhausted: bool) -> list[str]:
     signals = []
-    if resource_exhausted or row.get("resource_errors"):
+    warmup = row.get("warmup_error_breakdown", {})
+    server_exhausted = row.get("server_resource_errors") or row.get("server_resource_log") or warmup.get(
+        "server_resource_errors")
+    if resource_exhausted or row.get("resource_errors") or server_exhausted or warmup.get("resource_errors"):
         signals.append("resource_exhaustion")
+    if server_exhausted:
+        signals.append("server_resource_exhaustion")
+    if row.get("host_resource_events") or row.get("fd_preflight_failed"):
+        signals.append("host_resource_limit")
     if row.get("overload_errors"):
         signals.append("graceful_overload")
+    if warmup.get("overload_errors"):
+        signals.append("warmup_graceful_overload")
     if row.get("client_errors"):
         signals.append("client_submission_failure")
     if row.get("failure") or row.get("fixture_failed"):
@@ -2160,7 +2212,7 @@ def verify_scalability_payload(payload: list[dict[str, object]], coordinate: dic
             payload[0].get(key) != coordinate[key] for key in fields):
         raise ValueError("wire driver returned an invalid scalability coordinate")
     row = payload[0]
-    error_fields = ("overload_errors", "resource_errors", "client_errors", "deadline_errors", "other_errors")
+    error_fields = SCALABILITY_ERROR_FIELDS
     count_fields = ("operations", "success", "errors", "completed_in_window", "peak_outstanding_requests", *error_fields)
     if any(type(row.get(field)) is not int or row[field] < 0 for field in count_fields):
         raise ValueError("wire driver returned invalid scalability counts")
@@ -2168,6 +2220,21 @@ def verify_scalability_payload(payload: list[dict[str, object]], coordinate: dic
             or row["completed_in_window"] > row["success"]):
         raise ValueError("wire driver returned inconsistent scalability counts")
     return row
+
+
+def read_scalability_observations(path: Path) -> dict[str, object]:
+    if not path.exists():
+        return {}
+    log = path.read_text(encoding="utf-8", errors="replace")
+    matches = SCALABILITY_ADMISSION_PATTERN.findall(log)
+    observations = {}
+    if matches:
+        measured, warmup = matches[-1]
+        observations.update(server_admitted_requests=int(measured), server_admitted_warmup_requests=int(warmup))
+    lowered = log.lower()
+    if any(marker in lowered for marker in SCALABILITY_RESOURCE_MESSAGES):
+        observations["server_resource_log"] = True
+    return observations
 
 
 def run_scalability_coordinate(config: RunnerConfig, wire_driver: Path, transport: str, concurrency: int,
@@ -2187,11 +2254,13 @@ def run_scalability_coordinate(config: RunnerConfig, wire_driver: Path, transpor
         "stream_hold_ms": config.stream_hold_ms, "transport_path": WIRE_TRANSPORT_PATHS[transport],
         "driver_type": "wire_tck_sut", "fd_soft_limit": fd_limit, "fd_required": fd_required,
         **asdict(settings),
+        "client_coordinators": settings.coordinators_for(scenario, transport, concurrency),
     }
     sut = None
     before = resource_event_counts()
     resource_exhausted = fd_limit is not None and fd_limit < fd_required
     if resource_exhausted:
+        row["fd_preflight_failed"] = True
         row["failure"] = f"file descriptor limit {fd_limit} is below required {fd_required}"
     else:
         try:
@@ -2207,14 +2276,17 @@ def run_scalability_coordinate(config: RunnerConfig, wire_driver: Path, transpor
                 row.update(verify_scalability_payload(payload, coordinate))
         except (ValueError, OSError) as exc:
             row["failure"] = str(exc)
-    log = read_tail(sut.log_path) if sut is not None else ""
     after = resource_event_counts()
-    resource_exhausted |= (any(after.get(k, v) > v for k, v in before.items()) or
-                           any(marker in (log + str(row.get("failure", ""))).lower()
-                               for marker in SCALABILITY_RESOURCE_MESSAGES))
+    events = {k: after.get(k, v) - v for k, v in before.items() if after.get(k, v) > v}
+    if events:
+        row["host_resource_events"] = events
     row.update(coordinate, **resources)
     if sut is not None:
+        row.update(read_scalability_observations(sut.log_path))
         row.update(sut_log=str(sut.log_path), executor_mode=sut.executor_mode)
+    resource_exhausted |= bool(events or row.get("server_resource_log") or
+                               any(marker in str(row.get("failure", "")).lower()
+                                   for marker in SCALABILITY_RESOURCE_MESSAGES))
     signals = scalability_signals(row, resource_exhausted)
     if row.get("fixture_failed"):
         row["failure"] = "wire driver could not seed the task fixture"
@@ -2248,8 +2320,11 @@ def mark_scalability_bottlenecks(config: RunnerConfig, results: list[dict[str, o
             client = process_cpu_utilization(config, row, "client")
             server = process_cpu_utilization(config, row, "server")
             signals = row["scalability_signals"]
-            if client is not None and client >= SCALABILITY_MIN_UTILIZATION and "concurrency_shortfall" in signals:
-                signals.append("client_bottleneck")
+            if "concurrency_shortfall" in signals:
+                if client is not None and client >= SCALABILITY_MIN_UTILIZATION:
+                    signals.append("client_bottleneck")
+                elif server is not None and server >= SCALABILITY_MIN_UTILIZATION:
+                    signals.append("server_saturation")
             if previous is not None and row["scalability_status"] == "ok" and row["scenario"] != SCALABILITY_SUBSCRIPTIONS:
                 prior_latency = float(previous["latency_ms"]["p95"])
                 latency = float(row["latency_ms"]["p95"])
@@ -2281,6 +2356,8 @@ def collect_scalability_results(config: RunnerConfig, wire: Path) -> list[dict[s
                         results.append(row)
                         log_progress(f"done  scalability {name} status={row['scalability_status']} "
                                      f"errors={row['errors']} warmup_errors={row.get('warmup_errors', 0)}")
+                        if row.get("warmup_errors"):
+                            log_progress(f"warmup errors {name} {json.dumps(row['warmup_error_breakdown'])}")
     mark_scalability_bottlenecks(config, results)
     return results
 
@@ -2398,7 +2475,8 @@ def ci_workloads(config: RunnerConfig) -> tuple[tuple[str, RunnerConfig], ...]:
                           duration_seconds=SCALABILITY_DEFAULT_DURATION, scenarios=SCALABILITY_SCENARIOS,
                           wire_driver_timeout_seconds=90, client_modes=("async",), client_mode="async",
                           stream_hold_ms=SCALABILITY_DEFAULT_HOLD_MS, http_pending_limit=None,
-                          scalability=ScalabilitySettings(capacity, capacity, capacity, capacity,
+                          scalability=ScalabilitySettings(capacity, capacity, capacity,
+                                                          SCALABILITY_PENDING_SLOTS_PER_LANE * CI_SCALABILITY_CONCURRENCY,
                                                           SCALABILITY_DEFAULT_SHARD_SIZE, SCALABILITY_DEFAULT_SUSPENDED_MS))
     return ((CI_BASELINE_WORKLOAD, baseline), ("sustained", sustained), ("task-creation", task_creation),
             (SCALABILITY_PROFILE, scalability))

@@ -69,7 +69,7 @@ class PerformanceRunnerTest(unittest.TestCase):
 
         self.assertEqual({"baseline", "sustained", "task-creation", "scalability"}, csv_workloads)
         self.assertEqual(14, len(result["results"]))
-        self.assertEqual(7, len(result["sync_async_comparisons"]))
+        self.assertEqual(6, len(result["sync_async_comparisons"]))
         self.assertEqual(1, summary.count("# A2A performance test summary"))
         self.assertEqual(1, summary.count("## Sync / async server comparison"))
         self.assertRegex(summary, r"\| scalability \| C2048 \| 8 \| \d+ \| \d+ \| 0 \| 8 \|")
@@ -90,11 +90,15 @@ class PerformanceRunnerTest(unittest.TestCase):
         runner = load_runner_module()
         with mock.patch.dict(os.environ, {}, clear=True):
             config = runner.parse_args(["--profile", "scalability"])
-            self.assertEqual(config.concurrency_levels, (256, 512, 1024, 2048, 4096))
+            self.assertEqual(config.concurrency_levels, (256, 512, 1024, 2048, 4096, 8192))
             self.assertEqual(config.server_modes, ("sync", "async"))
             self.assertEqual(config.client_modes, ("async",))
             self.assertEqual(config.requests, 0)
-            self.assertEqual(config.scalability.http_connection_limit, 8192)
+            self.assertEqual(config.scalability.http_connection_limit, 16384)
+            self.assertEqual(config.scalability.dispatcher_pending_limit, 32768)
+            self.assertEqual(config.scalability.coordinators_for(runner.SCALABILITY_FINITE_STREAM, "http_json", 2048), 2)
+            self.assertEqual(config.scalability.coordinators_for(runner.SCALABILITY_FINITE_STREAM, "grpc", 2048), 1)
+            self.assertEqual(config.scalability.coordinators_for(runner.SCALABILITY_SUBSCRIPTIONS, "http_json", 2048), 1)
             self.assertGreater(config.duration_seconds, 0)
             with self.assertRaisesRegex(ValueError, "at least the largest concurrency"):
                 runner.parse_args(["--profile", "scalability", "--requests", "1000"])
@@ -118,8 +122,26 @@ class PerformanceRunnerTest(unittest.TestCase):
         runner = load_runner_module()
         with mock.patch.object(runner.resource, "getrlimit", side_effect=[(1024, 16384), (8320, 16384)]), \
              mock.patch.object(runner.resource, "setrlimit") as raise_limit:
-            self.assertEqual(runner.fd_capacity(4096, "http_json", 64), (8320, 8320))
+            self.assertEqual(runner.fd_capacity(4096, "http_json", 64), (8320, 4224))
         raise_limit.assert_called_once_with(runner.resource.RLIMIT_NOFILE, (8320, 16384))
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX descriptor limits")
+    def test_scalability_uses_available_headroom_at_c8192(self):
+        runner = load_runner_module()
+        with mock.patch.object(runner.resource, "getrlimit", side_effect=[(1024, 16384), (16384, 16384)]), \
+             mock.patch.object(runner.resource, "setrlimit") as raise_limit:
+            self.assertEqual(runner.fd_capacity(8192, "http_json", 64), (16384, 8320))
+        raise_limit.assert_called_once_with(runner.resource.RLIMIT_NOFILE, (16384, 16384))
+
+    def test_scalability_server_exhaustion_and_overload_are_distinct(self):
+        runner = load_runner_module()
+        row = dict(scenario=runner.SCALABILITY_SUSPENDED, concurrency=4, operations=4, completed_in_window=2,
+                   mean_outstanding_requests=4.0, server_resource_errors=1)
+        self.assertIn("server_resource_exhaustion", runner.scalability_signals(row, False))
+        self.assertNotIn("graceful_overload", runner.scalability_signals(row, False))
+        row.update(server_resource_errors=0, overload_errors=1)
+        self.assertIn("graceful_overload", runner.scalability_signals(row, False))
+        self.assertNotIn("resource_exhaustion", runner.scalability_signals(row, False))
 
     def test_scalability_attributes_plateau_and_client_shortfall(self):
         runner = load_runner_module()
@@ -175,8 +197,12 @@ class PerformanceRunnerTest(unittest.TestCase):
             self.assertEqual(row["peak_outstanding_requests"], 4)
             self.assertGreater(row["mean_outstanding_requests"], 3.6)
             self.assertGreater(row["completed_in_window"], 0)
+            self.assertEqual(row["server_admitted_requests"], row["operations"])
+            self.assertEqual(row["server_admitted_warmup_requests"], row["warmup_operations"])
             if row["scenario"] == runner.SCALABILITY_SUBSCRIPTIONS:
                 self.assertEqual(row["operations"], 4)
+                self.assertEqual(row["peak_established_subscriptions"], 4)
+                self.assertEqual(row["warmup_scenario"], "GetTask_ExistingTask")
                 self.assertGreater(row["mean_established_subscriptions"], 3.6)
                 self.assertGreaterEqual(row["latency_ms"]["p50"], 100)
                 self.assertGreater(row["first_event_latency_ms"]["p99"], 0)
@@ -186,13 +212,16 @@ class PerformanceRunnerTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             run = subprocess.run([str(RUNNER), "--profile", "scalability", "--transports", "grpc",
                                   "--scenarios", "SendStreamingMessage_FiniteStream", "--concurrency", "4",
-                                  "--duration-seconds", "0.3", "--warmup-seconds", "0", "--report-dir", directory],
+                                  "--client-coordinators", "2", "--duration-seconds", "0.3", "--warmup-seconds", "0",
+                                  "--report-dir", directory],
                                  cwd=ROOT, capture_output=True, text=True)
             self.assertIn(run.returncode, (0, 2), run.stderr)
             results = json.loads((Path(directory) / "results.json").read_text())["results"]
         self.assertEqual({row["server_execution_mode"] for row in results}, set(COMPARISON_MODES))
         for row in results:
             self.assertEqual(row["operations"], row["success"])
+            self.assertEqual(row["client_coordinators"], 2)
+            self.assertEqual(row["server_admitted_requests"], row["operations"])
             self.assertGreater(row["completed_in_window"], 0)
             self.assertAlmostEqual(row["throughput_ops_per_sec"], row["completed_in_window"] / 0.3)
             self.assertGreater(row["stream_completion_latency_ms"]["p99"], 0)
@@ -203,7 +232,7 @@ class PerformanceRunnerTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             run = subprocess.run([str(RUNNER), "--profile", "scalability", "--transports", "http_json",
                                   "--scenarios", runner.SCALABILITY_SUSPENDED, "--concurrency", "4",
-                                  "--http-pending-limit", "1", "--duration-seconds", "0.5", "--warmup-seconds", "0",
+                                  "--http-pending-limit", "1", "--duration-seconds", "0.5", "--warmup-seconds", "0.2",
                                   "--report-dir", directory], cwd=ROOT, capture_output=True, text=True)
             self.assertEqual(run.returncode, 2, run.stderr)
             results = json.loads((Path(directory) / "results.json").read_text())["results"]
@@ -212,6 +241,35 @@ class PerformanceRunnerTest(unittest.TestCase):
             self.assertGreater(row["overload_errors"], 0)
             self.assertEqual(row["operations"], row["success"] + row["errors"])
             self.assertIn("graceful_overload", row["scalability_signals"])
+            self.assertEqual(row["overload_errors"], row["operations"] - row["server_admitted_requests"])
+            warmup = row["warmup_error_breakdown"]["overload_errors"]
+            self.assertEqual(warmup["count"], row["warmup_errors"])
+            self.assertGreater(warmup["count"], 0)
+            self.assertEqual(warmup["samples"][0]["http_status"], 503)
+            self.assertEqual(warmup["count"], sum(sample["count"] for sample in warmup["samples"]))
+
+    @unittest.skipUnless(os.environ.get("A2A_PERF_TEST_ASIO") == "1", "requires Asio performance build")
+    def test_scalability_keeps_grpc_pending_limit_warmup_status(self):
+        runner = load_runner_module()
+        with tempfile.TemporaryDirectory() as directory:
+            run = subprocess.run([str(RUNNER), "--profile", "scalability", "--transports", "grpc",
+                                  "--scenarios", runner.SCALABILITY_SUSPENDED, "--concurrency", "8",
+                                  "--dispatcher-pending-limit", "1", "--duration-seconds", "0.2",
+                                  "--warmup-seconds", "0.2", "--report-dir", directory],
+                                 cwd=ROOT, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 2, run.stderr)
+            results = json.loads((Path(directory) / "results.json").read_text())["results"]
+        sync, asynchronous = sorted(results, key=lambda row: row["server_execution_mode"], reverse=True)
+        self.assertEqual(sync["warmup_errors"], 0)
+        warmup = asynchronous["warmup_error_breakdown"]["overload_errors"]
+        self.assertGreater(warmup["count"], 0)
+        self.assertEqual(warmup["count"], asynchronous["warmup_errors"])
+        self.assertEqual(warmup["count"] + asynchronous["server_admitted_warmup_requests"],
+                         asynchronous["warmup_operations"])
+        self.assertEqual(warmup["samples"][0]["protocol_code"], "14")
+        self.assertEqual(warmup["samples"][0]["message"], "Async dispatcher coroutine capacity exceeded")
+        self.assertIn("graceful_overload", asynchronous["scalability_signals"])
+        self.assertNotIn("server_resource_exhaustion", asynchronous["scalability_signals"])
 
     @unittest.skipUnless(os.environ.get("A2A_PERF_TEST_ASIO") == "1", "requires Asio performance SUT")
     def test_four_client_server_combinations_with_warmup(self):

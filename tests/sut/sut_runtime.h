@@ -13,6 +13,10 @@ struct HttpServerRequest;
 struct HttpServerResponse;
 }  // namespace a2a::server
 
+namespace a2a::server {
+class ServerInterceptor;
+}
+
 namespace a2a::tests::sut {
 
 class SutHttpConnectionObserver {
@@ -65,6 +69,7 @@ struct SutRuntimeOptions final {
   SutIngress ingress = SutIngress::kShared;
   bool seed_pipeline_task = false;
   bool report_topology = false;
+  std::shared_ptr<server::ServerInterceptor> measurement_interceptor = nullptr;
 };
 
 int RunSutRuntime(int argc, char** argv, const SutRuntimeOptions& options);
