@@ -549,8 +549,8 @@ constexpr std::string_view kHexDigits = "0123456789abcdef";
 constexpr unsigned kHexDigitBits = 4;
 constexpr unsigned char kHexDigitMask = 0x0fU;
 constexpr int kCorpusSize = 57;
-constexpr std::array<std::string_view, 6> kNonstandardJson{R"([1,])",    R"({"a":1,})", R"({"a":"\v"})",
-                                                           R"({'a':1})", R"([01])",     R"([1.] )"};
+constexpr std::array<std::string_view, 8> kNonstandardJson{R"([1,])", R"({"a":1,})", R"({"a":"\v"})", R"({'a':1})",
+                                                           R"([01])", R"([1.] )",    R"(NaN)",        R"([Infinity])"};
 
 std::string Hex(std::string_view value) {
   std::string result;
@@ -656,6 +656,7 @@ constexpr std::string_view kProtectedMember = R"("protected")";
 constexpr std::string_view kSignaturesMember = R"("signatures")";
 constexpr std::string_view kDuplicateAnnotation = R"("header":{"key":1,"\u006bey":2},)";
 constexpr std::string_view kExcludedPayload = R"({"signatures":[{"header":{"key":1,"\u006bey":2}}]})";
+constexpr std::string_view kInvalidLiteralAnnotation = R"("header":{"nonstandard":NaN},)";
 
 TEST(AgentCardSigningTest, AcceptsEscapedSignatureMemberNames) {
   auto json = SignedCardJson(kKeyId, kDescription);
@@ -687,6 +688,25 @@ TEST(AgentCardSigningTest, RejectsDuplicateNamesWithinExcludedSignaturesBeforeKe
                    .ok());
   EXPECT_EQ(calls, 0U);
   EXPECT_THROW(a2a::core::internal::SigningJson(kExcludedPayload, kSignatures), std::invalid_argument);
+}
+
+TEST(AgentCardSigningTest, RejectsInvalidLiteralInExcludedSignatureBeforeKeyResolution) {
+  auto json = SignedCardJson(kKeyId, kDescription);
+  ASSERT_TRUE(json.ok());
+  const auto at = json.value().find(kSignatureArrayPrefix);
+  ASSERT_NE(at, std::string::npos);
+  json.value().insert(at + kSignatureArrayPrefix.size(), kInvalidLiteralAnnotation);
+  std::size_t calls = 0;
+  const auto trusted = Resolver(Key());
+  const auto verified = a2a::core::VerifyAgentCardJson(
+      json.value(),
+      [&](std::string_view id) {
+        ++calls;
+        return trusted(id);
+      },
+      kNow);
+  EXPECT_FALSE(verified.ok());
+  EXPECT_EQ(calls, 0U);
 }
 
 constexpr std::string_view kMalformedProtectedPrefix = R"("protected":42,)";

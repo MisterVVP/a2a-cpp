@@ -26,47 +26,80 @@ full TCK compliance. Review reports for the specific commit you deploy.
 
 ## SDK v0.6.0 candidate
 
-A local async in-memory run against unmodified upstream TCK
-`104a7b4ae0d83f65c075e3793e322953a830eaba` across HTTP+JSON, JSON-RPC and gRPC
-reported **215 passed, 14 skipped, no failures** when selecting the `must`
-category; 34 other cases were deselected. The complete compatibility suite
-reported **244 passed, 1 failed, 18 skipped**. The remaining failure is the
-`HTTP_JSON-SVC-001` SHOULD check described below. These results do not change
-the historical v0.5.2 snapshot above or establish full conformance for v0.6.0.
+The release matrix runs HTTP+JSON, JSON-RPC and gRPC against both the synchronous
+and coroutine SUTs. Each runs with in-memory and PostgreSQL stores. Coroutine
+HTTP unary operations and SSE use the SDK event-driven HTTP runtime. Coroutine
+gRPC uses the SDK callback service for unary and streaming calls. CI uses
+separate PostgreSQL schemas for the synchronous and coroutine profiles.
 
-The generic conformance agent advertises `*/*` input support and preserves
-opaque message parts without decoding them. Its supported-media negative probe
-was skipped by that TCK revision. Current upstream instead sends a fixed
-`application/x-unsupported-tck-type` part and expects rejection, including when
-the agent advertises wildcard support. This does not establish that the part is
-unsupported by the generic agent. A negative-media test needs an agent that
-actually excludes the tested type.
+The conformance fixture declares supported input media types and rejects
+unsupported message parts. The separate performance fixture can accept opaque
+input with `*/*`. HTTP+JSON protocol error envelopes and ordinary protocol
+responses use the A2A 1.0.1 recommended `application/a2a+json` media type.
 
-HTTP+JSON protocol error envelopes use `application/a2a+json`, the recommended
-media type for specification 1.0.1, consistently with ordinary protocol responses.
+### Upstream TCK results
+
+The local Linux runs exercised all three bindings in each profile. The release
+base and candidate used the same TCK revision, bindings and SUT settings. Each
+previously passing mandatory requirement still passed on the same bindings.
+
+| SUT | Store | Mandatory suite | Full compatibility suite | Mandatory / overall requirement score |
+|---|---|---|---|---|
+| Synchronous | In-memory | 216 passed, 13 upstream skips | 246 passed, 17 upstream skips | 84.6% / 84.9% |
+| Synchronous | PostgreSQL | 216 passed, 13 upstream skips | 246 passed, 17 upstream skips | 84.6% / 84.9% |
+| Coroutine | In-memory | 216 passed, 13 upstream skips | 246 passed, 17 upstream skips | 84.6% / 84.9% |
+| Coroutine | PostgreSQL | 216 passed, 13 upstream skips | 246 passed, 17 upstream skips | 84.6% / 84.9% |
+
+Both suites recorded zero failures. The full suite includes message and task
+operations, streaming and subscriptions, webhook delivery, the unsupported
+message media type, and the HTTP+JSON response media-type recommendation.
+
+The TCK scores 88 mandatory requirements as passing. Sixteen mandatory
+requirements lack executable fixtures. Seven require manual verification and
+four were conditionally skipped in each profile. Scoring excludes the manual and
+conditionally skipped requirements. The registry gaps include version
+negotiation, binding equivalence and authorization requirements.
+
+### Async reliability evidence
+
+| Issue | Coverage and remaining limitations |
+|---|---|
+| [#169](https://github.com/MisterVVP/a2a-cpp/issues/169) | The shared publication tests cover synchronous and coroutine subscribers, ordered delivery, bounded buffering and overflow. Native gRPC tests cover both callback streams, one outstanding write, slow readers, deadlines, cancellation and shutdown. The local c64 subscription comparison completed with zero errors and two coroutine application threads. Coroutine completion p95 was 2.35 ms against the 10 ms workload target, with 4.15 ms for the synchronous baseline. [Streaming contracts and workload](../server/async-streaming.md) |
+| [#232](https://github.com/MisterVVP/a2a-cpp/issues/232) | Release-base Windows CI passed the WSAPoll readiness, cancellation and shutdown tests, paired native and fallback measurements at 1/16/64/96 streams, and transport smoke. The shared-runner comparison uses CI thresholds. Strict latency and comparable startup performance on deployment hardware require a Windows measurement. [Windows reactor](../streaming/windows-reactor.md) · [Release-base Windows job](https://github.com/MisterVVP/a2a-cpp/actions/runs/47101626012/job/144236578457) |
+| [#267](https://github.com/MisterVVP/a2a-cpp/issues/267) | Unit and network tests cover synchronous delivery compatibility and async result parity, cancellation/completion races, timeouts, reentrant shutdown, shared libcurl ownership and bounded admission. Coroutine service tests cover request deadline propagation and cancellation while awaiting outbound delivery. TCK webhook cases cover the conformance fixture's delivery path. [Push notifications](../server/push-notifications.md) |
+| [#268](https://github.com/MisterVVP/a2a-cpp/issues/268) | Dispatcher and gRPC tests cover every unary operation, shared validation and error mapping, interceptor ordering, exactly-once completion, expired and active deadlines, admission rejection and shutdown. Blocking executors and stores run off the network runtime and must finish physical cleanup before a draining shutdown returns. [Async dispatcher](../server/async-dispatcher.md) · [Native async gRPC](../server/async-grpc.md) |
+| [#269](https://github.com/MisterVVP/a2a-cpp/issues/269) | Fake transport and network tests cover the eight unary operations, both discovery paths, callback isolation, reentrant and draining shutdown, admission recovery and cancel/deadline races. HTTP+JSON and JSON-RPC share the existing libcurl runtime, and gRPC uses native callbacks. Existing measurements compare concurrency and resources with the synchronous client. [Async client](../client/async-unary.md) |
+| [#270](https://github.com/MisterVVP/a2a-cpp/issues/270) | The installed consumer and native socket tests cover discovery, HTTP+JSON, JSON-RPC, finite and live SSE, pipelining, connection and request saturation, backpressure, disconnect and shutdown. The local c1/c16/c64 and idle comparison recorded zero errors across 14 workloads. At 64 idle connections the event SUT used 21 process threads versus 73 for the synchronous SUT. Short c1 finite SSE remained slower, consistent with the earlier analysis of scheduling and write acknowledgements. The listener serves HTTP/1.1 and uses a reverse proxy for HTTPS or HTTP/2. [Runtime and limits](../server/event-http.md) · [Equivalent-workload comparison](https://github.com/MisterVVP/a2a-cpp/pull/327) |
+
+The [release-base CI run](https://github.com/MisterVVP/a2a-cpp/actions/runs/47101626012)
+also passed macOS tests, sanitizers and HTTP SSE interoperability. Those results
+apply to release-base commit `eb6ced0d8e59b4ecc1a90429d8ece711fa4920a2`.
+
+The local SDK suite passed 1,263 tests with three conditional skips. Eleven
+tests covering concurrency, cancellation, backpressure and saturation passed
+five consecutive runs each. The required gRPC and HTTP+JSON performance smoke
+completed 54 workload rows with zero errors.
+
+The SDK signing checks separately cover RFC 8785 canonicalization and verify
+that invalid JSON literals in an Agent Card are rejected before key resolution.
+The existing vcpkg registry baseline lists gRPC 1.81.1. Published gRPC advisory
+ranges include this version, including findings for C++ memory exhaustion and
+xDS routing. Vulnerability exposure depends on the resolved package and enabled
+features. [Registry baseline](https://github.com/microsoft/vcpkg/blob/664933b8d385dfc01f4e0cdff4c7c74e71f6a740/versions/baseline.json) · [C++ advisory](https://github.com/grpc/grpc/security/advisories/GHSA-hf3w-6hpw-qp67) · [xDS advisory](https://github.com/grpc/grpc/security/advisories/GHSA-v2cv-hgj4-927q)
 
 ## Reproduce the upstream suite
 
 
-Use the same workflow as `.github/workflows/tck.yml`. CI checks out upstream
-`main` and runs its assertions without local TCK patches. Upstream requires
-Python 3.15 or newer; CI installs that runtime independently of the SDK tools.
-
-At upstream revision `104a7b4ae0d83f65c075e3793e322953a830eaba`, the mandatory
-AIP-193 structure test requires `application/json` for errors while the separate
-`HTTP_JSON-SVC-001` SHOULD test expects `application/a2a+json` for the same
-response. That contradiction is fixed in current upstream: mandatory error
-validation accepts both JSON media types, and the recommendation check selects
-`application/json` for 1.0.0 or `application/a2a+json` for 1.0.1. The SDK uses the
-1.0.1 recommendation. The full upstream runner's nonzero exit status is preserved. To run
-only the mandatory category, select `must` with pytest's `-m must` option.
-No upstream assertions or requirement definitions are modified.
-Registered requirements without upstream tests remain `NOT TESTED`.
+CI pins upstream TCK revision `5e6f37c2d38eb3d7684686243c34d365c83df49b`. Its
+vendored specification identifies A2A v1.0.1. The revision declares the expected
+`ContentTypeNotSupportedError` for `CORE-SEND-003`, accepts both JSON media types
+in the mandatory HTTP error structure check, and defaults to the v1.0.1 media
+type in its recommendation check. It requires Python 3.15 or newer. [Upstream TCK revision](https://github.com/a2aproject/a2a-tck/commit/5e6f37c2d38eb3d7684686243c34d365c83df49b)
 
 ```bash
 # Check out the TCK and prepare Python dependencies.
 TCK_REPO=${TCK_REPO:-a2aproject/a2a-tck}
-TCK_REF=${TCK_REF:-main}
+TCK_REF=${TCK_REF:-5e6f37c2d38eb3d7684686243c34d365c83df49b}
 git clone --filter=blob:none --no-checkout "https://github.com/${TCK_REPO}.git" tck-repo
 git -C tck-repo fetch --depth 1 origin "${TCK_REF}"
 git -C tck-repo checkout --detach FETCH_HEAD
@@ -75,41 +108,44 @@ source tck-repo/.venv/bin/activate
 python3 -m pip install --upgrade pip
 python3 -m pip install -e ./tck-repo python-dotenv pyopenssl
 
-# Run the repository entrypoint from the repository root.
+# Run from the repository root with PostgreSQL running and pinned Boost
+# available via CMAKE_PREFIX_PATH for the coroutine SUT.
 export TCK_WORKDIR=tck-repo
 export TCK_TRANSPORTS=grpc,jsonrpc,http_json
+export A2A_TCK_TRANSPORTS="$TCK_TRANSPORTS"
 export A2A_TCK_REQUIRED_EXTENSIONS=urn:a2a:tck:required-extension
-export A2A_TCK_STORE_BACKEND=inmemory
-export TCK_REPORT_DIR=tck-artifacts/reports/inmemory
-export TCK_LOG_DIR=tck-artifacts/logs/inmemory
-./scripts/run_tck_sut.sh
-trap './scripts/stop_tck_sut.sh' EXIT
-./scripts/run_tck_mandatory.sh
-./scripts/stop_tck_sut.sh
-
-# Repeat using a running PostgreSQL instance.
-export A2A_TCK_STORE_BACKEND=postgres
 export A2A_TCK_POSTGRES_DSN=postgresql://a2a:a2a@127.0.0.1:5432/a2a
 export A2A_TCK_POSTGRES_SCHEMA=tck_postgres
-export TCK_REPORT_DIR=tck-artifacts/reports/postgres
-export TCK_LOG_DIR=tck-artifacts/logs/postgres
-./scripts/run_tck_sut.sh
-./scripts/run_tck_mandatory.sh
-./scripts/stop_tck_sut.sh
+export A2A_TCK_POSTGRES_POOL_SIZE=64
+trap './scripts/stop_tck_sut.sh' EXIT
+for profile in inmemory postgres async-inmemory async-postgres; do
+  export SUT_TARGET=tck_sut
+  if [[ "$profile" == async-* ]]; then
+    export SUT_TARGET=tck_async_sut
+    export A2A_TCK_POSTGRES_SCHEMA=tck_async_postgres
+  fi
+  export A2A_TCK_STORE_BACKEND="${profile#async-}"
+  export SUT_LOG_FILE="build-tck/tck-sut-$profile.log"
+  export TCK_REPORT_DIR="tck-artifacts/reports/$profile"
+  export TCK_LOG_DIR="tck-artifacts/logs/$profile"
+  ./scripts/run_tck_sut.sh
+  ./scripts/run_tck_mandatory.sh
+  ./scripts/stop_tck_sut.sh
+done
 trap - EXIT
 ```
 
-Expected artifacts:
-- `build-tck/tck-sut.log`
-- `tck-artifacts/reports/{inmemory,postgres}/compatibility.{json,html}`
-- `tck-artifacts/logs/{inmemory,postgres}/tck-run.log`
+Each profile produces `compatibility.json`, `compatibility.html` and JUnit results
+under `tck-artifacts/reports`, plus SUT and TCK logs. The runner invokes upstream
+`run_tck.py` for the full compatibility suite and preserves its exit status.
+Upstream's `--level must` selects just the mandatory category. The existing
+client shim supplies the SUT's declared required extension for ordinary requests
+and leaves missing-extension probes intact. Upstream assertions, requirement
+definitions and skip conditions are used as supplied.
 
-The mandatory runner executes the upstream TCK entrypoint and preserves its
-reports. It adds no repository-specific test module or requirement report gate.
-Use `scripts/summarize_tck_report.py` to inspect failed, skipped, and untested
-requirements. Independent C++ SDK tests run through CTest and are reported
-separately from upstream TCK compliance.
-
+Use `scripts/summarize_tck_report.py` to inspect failed, skipped and untested
+requirements. Registered requirements without upstream fixtures remain
+`NOT TESTED`. SDK CTest coverage is reported separately.
 
 ## CI evidence
 

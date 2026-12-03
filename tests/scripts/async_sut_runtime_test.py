@@ -31,7 +31,7 @@ def listener_port():
 class AsyncSutRuntimeTest(unittest.TestCase):
     sut: str
 
-    def test_rejects_unimplemented_async_bindings(self):
+    def test_rejects_invalid_transport_lists(self):
         for selection in ("unknown", "", "grpc,"):
             with self.subTest(transports=selection):
                 env = dict(os.environ, A2A_TCK_STORE_BACKEND="inmemory", A2A_TCK_TRANSPORTS=selection)
@@ -39,9 +39,9 @@ class AsyncSutRuntimeTest(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("Async SUT transport selection", result.stderr)
 
-    def test_serves_sdk_discovery_without_synchronous_protocol_routes(self):
+    def test_serves_discovery_and_dispatches_both_http_bindings(self):
         port = listener_port()
-        env = dict(os.environ, A2A_TCK_STORE_BACKEND="inmemory", A2A_TCK_TRANSPORTS="grpc")
+        env = dict(os.environ, A2A_TCK_STORE_BACKEND="inmemory", A2A_TCK_TRANSPORTS="grpc,jsonrpc,http_json")
         with subprocess.Popen([self.sut, f"127.0.0.1:{port}"], env=env,
                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
                               creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0) as process:
@@ -77,12 +77,24 @@ class AsyncSutRuntimeTest(unittest.TestCase):
         self.assertEqual(set(interfaces), {"GRPC", "JSONRPC", "HTTP+JSON"})
         self.assertEqual(interfaces["GRPC"]["url"], f"127.0.0.1:{port + 1}")
         self.assertTrue(card["capabilities"].get("streaming", False))
-        request = urllib.request.Request(base + "/a2a/tasks/absent", headers={"A2A-Version": "1.0"})
+        headers = {"A2A-Version": "1.0", "A2A-Extensions": "urn:a2a:tck:required-extension"}
+        request = urllib.request.Request(interfaces["HTTP+JSON"]["url"] + "/tasks/absent", headers=headers)
         with self.assertRaises(urllib.error.HTTPError) as raised:
             urllib.request.urlopen(request, timeout=1)
-        self.assertIn(raised.exception.code, (400, 404))
+        with raised.exception as response:
+            self.assertEqual(response.code, 404)
+            self.assertEqual(json.load(response)["error"]["details"][0]["reason"], "TASK_NOT_FOUND")
 
-
+        rpc = {"jsonrpc": "2.0", "method": "GetTask", "id": 1, "params": {"id": "absent"}}
+        request = urllib.request.Request(
+            interfaces["JSONRPC"]["url"],
+            data=json.dumps(rpc).encode(),
+            headers={**headers, "Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=1) as response:
+            reply = json.load(response)
+        self.assertEqual(reply["id"], rpc["id"])
+        self.assertEqual(reply["error"]["code"], -32001)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
