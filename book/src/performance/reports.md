@@ -2,8 +2,10 @@
 
 ## SDK sync/async performance matrix
 
-The existing `performance matrix` CI job runs both server modes and publishes
-their results in the same `perf-artifacts-normal` artifact and job summary.
+The `performance matrix` CI job runs both server modes and publishes one set of
+results in `perf-artifacts-normal`. The job summary opens with concurrency
+coverage and row status for each workload. The raw JSON and CSV include a
+`workload` field.
 Use the [performance runner command](driver.md#compare-synchronous-and-async-servers)
 locally. `results.json` contains raw repetitions and `sync_async_comparisons`;
 `results.csv` adds client/server execution modes, executor model, resource
@@ -28,20 +30,23 @@ so these are single-run observations and throughput ranges are `n/a`. With expli
 ranges show the minimum and maximum; overlapping ranges warrant caution about
 small median differences.
 
-CI also runs a focused sustained matrix in `normal/sustained`, using at least 250 ms
-warmup on the measured clients, three-second measurements, concurrency 1/64,
-and one pass per mode. The same job summary and artifact include these results.
-The broad normal matrix retains short coverage runs. The `normal/task-creation`
-report covers 24 wire configurations with 2,000 measured requests per
-configuration. It uses both client APIs and server modes on all three transports
-at concurrency 1 and 64. CPU, RSS, and thread counters include setup and warmup.
+CI labels its short coverage runs `baseline`. The `sustained` rows use at least
+250 ms of warmup, three-second measurements, and concurrency 1 and 64. The
+`task-creation` workload covers 24 wire configurations with 2,000 measured
+requests per configuration. It uses both client APIs and server modes on all
+three transports at concurrency 1 and 64. The `scalability` rows cover C2048
+with the bounded async client. Their detailed table includes incomplete
+measurements, client-side outstanding requests, server admissions, and failure
+signals. Long-lived subscriptions use mean and peak established streams,
+first-event p50/p95/p99, and process resources in this table.
 
 The throughput ratio is **async divided by sync**: above 1 is a gain,
 below 1 a regression, near 1 parity. With explicit local repetitions, latency
 summaries use medians of run percentiles rather than pooled percentiles.
-Unmatched cases show `n/a`. Errors,
-incomplete operation counts, missing repetitions, and duplicate repetitions
-invalidate comparisons and fail the runner; they cannot become speedups.
+Unmatched cases show `n/a`. Errors, incomplete operation counts, missing
+repetitions, and duplicate repetitions invalidate comparisons. CI fails for
+invalid legacy comparisons or missing scalability coordinates. Incomplete
+C2048 coordinates are retained as report-only measurements.
 Ratios are report-only while CI variance is assessed. Existing Google Benchmark
 thresholds and PostgreSQL diagnostic profiles retain their behavior.
 

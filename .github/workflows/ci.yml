@@ -234,71 +234,16 @@ jobs:
         run: |
           cmake -DA2A_BOOST_INSTALL_PREFIX=${{ runner.temp }}/a2a-deps -P cmake/InstallBoost.cmake
           cmake -DA2A_SIMDJSON_INSTALL_PREFIX=${{ runner.temp }}/a2a-deps -P cmake/InstallSimdjson.cmake
-      - name: Run report-only performance suite
+      - name: Run and report the performance matrix
         env:
           CMAKE_PREFIX_PATH: ${{ runner.temp }}/a2a-deps
-          A2A_PERF_SERVER_MODES: sync,async
-          A2A_PERF_REPETITIONS: 1
-          A2A_PERF_TRANSPORTS: grpc,jsonrpc,http_json
-          A2A_PERF_STORE_BACKENDS: inmemory,postgres
-          A2A_PERF_REQUESTS: 1000
-          A2A_PERF_POSTGRES_POOL_SIZES: "64"
-          A2A_PERF_CONCURRENCY: 1,16,64,256
-          A2A_PERF_HTTP_PENDING_LIMIT: "512"
-          A2A_PERF_WARMUP_SECONDS: 0.1
-          A2A_PERF_REPORT_DIR: perf-artifacts/normal
-        run: ./scripts/run_performance_tests.sh
-      - name: Validate normal performance reports
         run: |
-          test -s perf-artifacts/normal/results.json
-          test -s perf-artifacts/normal/results.csv
-          test -s perf-artifacts/normal/summary.md
-          python3 -m json.tool perf-artifacts/normal/results.json >/dev/null
-          cat perf-artifacts/normal/summary.md >> "$GITHUB_STEP_SUMMARY"
-      - name: Compare warmed client and server APIs under sustained load
-        env:
-          CMAKE_PREFIX_PATH: ${{ runner.temp }}/a2a-deps
-          A2A_PERF_SERVER_MODES: sync,async
-          A2A_PERF_CLIENT_MODES: sync,async
-          A2A_PERF_REPETITIONS: 1
-          A2A_PERF_TRANSPORTS: grpc,jsonrpc,http_json
-          A2A_PERF_STORE_BACKENDS: inmemory
-          A2A_PERF_SCENARIOS: GetTask_ExistingTask,ListTasks_WithPagination,SendStreamingMessage_FiniteStream,IdleStream_ClientCancellationLatency
-          A2A_PERF_REQUESTS: 1000000
-          A2A_PERF_CONCURRENCY: 1,64
-          A2A_PERF_WARMUP_SECONDS: 0.25
-          A2A_PERF_DURATION_SECONDS: 3
-          A2A_PERF_STREAM_HOLD_MS: 100
-          A2A_PERF_REPORT_DIR: perf-artifacts/normal/sustained
-        run: |
-          ./scripts/run_performance_tests.sh
-          cat perf-artifacts/normal/sustained/summary.md >> "$GITHUB_STEP_SUMMARY"
-      - name: Compare client and server APIs for bounded task creation
-        env:
-          CMAKE_PREFIX_PATH: ${{ runner.temp }}/a2a-deps
-          A2A_PERF_SERVER_MODES: sync,async
-          A2A_PERF_CLIENT_MODES: sync,async
-          A2A_PERF_REPETITIONS: 1
-          A2A_PERF_TRANSPORTS: grpc,jsonrpc,http_json
-          A2A_PERF_STORE_BACKENDS: inmemory
-          A2A_PERF_SCENARIOS: SendMessage_CreateTask
-          A2A_PERF_REQUESTS: 2000
-          A2A_PERF_CONCURRENCY: 1,64
-          A2A_PERF_WARMUP_SECONDS: 0.25
-          A2A_PERF_DURATION_SECONDS: 0
-          A2A_PERF_REPORT_DIR: perf-artifacts/normal/task-creation
-        run: |
-          ./scripts/run_performance_tests.sh
-          python3 - <<'PY'
-          import json
-          from pathlib import Path
-
-          report = json.loads(Path("perf-artifacts/normal/task-creation/results.json").read_text())
-          rows = [row for row in report["results"] if row["transport_path"] != "in_process"]
-          if len(rows) != 24:
-              raise SystemExit(f"Expected 24 task-creation wire rows, got {len(rows)}")
-          PY
-          cat perf-artifacts/normal/task-creation/summary.md >> "$GITHUB_STEP_SUMMARY"
+          status=0
+          ./scripts/run_performance_tests.sh --profile ci --report-dir perf-artifacts/normal || status=$?
+          if [[ -s perf-artifacts/normal/summary.md ]]; then
+            cat perf-artifacts/normal/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
       - name: Upload normal performance artifacts
         if: always()
         uses: actions/upload-artifact@v6
@@ -611,12 +556,6 @@ jobs:
       VCPKG_BINARY_SOURCES: clear;files,C:/vcpkg-binary-cache,readwrite
     steps:
       - uses: actions/checkout@v6
-
-      - name: Restore vcpkg source cache
-        uses: actions/cache@v5
-        with:
-          path: C:/vcpkg
-          key: ${{ runner.os }}-vcpkg-tool-${{ hashFiles('**/vcpkg.json', '**/vcpkg-configuration.json', 'triplets/ci-x64-windows-release.cmake') }}
 
       - name: Setup vcpkg
         shell: pwsh

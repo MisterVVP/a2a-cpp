@@ -1118,6 +1118,7 @@ add_executable(a2a_performance_driver
 add_executable(a2a_wire_performance_driver
   performance/a2a_performance_common.cpp
   performance/a2a_wire_performance_driver.cpp
+  performance/scalability_measurement.cpp
 )
 
 target_include_directories(a2a_performance_driver
@@ -1129,6 +1130,7 @@ target_include_directories(a2a_wire_performance_driver
   PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/support
+    ${PROJECT_SOURCE_DIR}/src
 )
 
 target_link_libraries(a2a_performance_driver
@@ -1142,7 +1144,6 @@ if(A2A_ENABLE_SUBSCRIPTION_DIAGNOSTICS)
   target_link_libraries(a2a_wire_performance_driver
     PRIVATE a2a_client_diagnostics a2a_core_diagnostics a2a::proto_generated
   )
-  target_include_directories(a2a_wire_performance_driver PRIVATE ${PROJECT_SOURCE_DIR}/src)
   target_compile_definitions(a2a_wire_performance_driver PRIVATE A2A_ENABLE_SUBSCRIPTION_DIAGNOSTICS=1)
 else()
   target_link_libraries(a2a_wire_performance_driver
@@ -1275,6 +1276,7 @@ if(A2A_ENABLE_ASIO)
   target_include_directories(async_grpc_server_transport_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(async_grpc_server_transport_test PRIVATE a2a::asio GTest::gtest_main)
   gtest_discover_tests(async_grpc_server_transport_test PROPERTIES LABELS "grpc_async" TIMEOUT 30)
+
   add_executable(async_grpc_example_smoke ${PROJECT_SOURCE_DIR}/examples/apps/async_grpc_server/main.cpp)
   target_link_libraries(async_grpc_example_smoke PRIVATE a2a::asio)
   add_test(NAME async_grpc_example_smoke COMMAND async_grpc_example_smoke --smoke)

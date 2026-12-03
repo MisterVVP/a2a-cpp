@@ -17,6 +17,84 @@ The runner writes:
 - `perf-artifacts/results.csv`
 - `perf-artifacts/summary.md`
 
+### Optional server scalability profile
+
+```bash
+./scripts/run_performance_tests.sh --profile scalability
+```
+
+The profile runs wire tests against both server modes using the same SDK
+callback client for each coordinate. It covers C256, C512, C1024, C2048, C4096, and
+C8192 on gRPC, HTTP/JSON, and JSON-RPC with the in-memory store. Each
+transport, workload, server mode, and repetition gets a fresh SUT. Use
+`--transports`, `--scenarios`, `--concurrency`, and `--repetitions` to select a
+smaller matrix from the 144 default coordinates.
+The CI job runs `--profile ci` to combine the baseline, sustained, task-creation,
+and C2048 workloads in one summary and one set of JSON and CSV results. Each row
+identifies its workload, so comparisons use matching measurement settings. The
+`perf-artifacts-normal` artifact also includes SUT logs grouped by workload.
+
+| Workload | Measurement |
+| --- | --- |
+| `GetTask_ExistingTask` | Repeated reads of a seeded task |
+| `GetTask_Suspended` | The async application awaits an Asio timer while the sync application sleeps for the same `--suspended-ms` interval (50 ms by default) |
+| `SendStreamingMessage_FiniteStream` | Repeated streams measured through terminal delivery |
+| `SubscribeToTask_LongLived` | A cohort subscribes to one seeded task and holds through the measurement window and for at least `--stream-hold-ms` after the first event (5,000 ms by default) |
+
+The default measurement window is 15 seconds. The driver refills unary and
+finite-stream lanes through the window, then drains outstanding requests.
+Their throughput counts successful completions inside the window. For
+long-lived subscriptions, compare mean and peak established concurrency,
+first-event p50/p95/p99, CPU, peak RSS, and sampled thread counts. A subscription
+becomes established upon its first event. First-event latency includes observed
+events from streams that subsequently failed. Subscription warmup performs unary
+GetTask reads of the seeded task. The raw rows retain warmup request counts,
+per-class error counts, and up to eight distinct status and message samples per
+class. Measured request counts include drain. Resource counters cover the whole
+driver invocation, including fixture setup, warmup, and drain.
+
+`--http-connection-limit` and `--http-pending-limit` apply to both HTTP servers.
+`--dispatcher-admission-limit` and `--dispatcher-pending-limit` apply to the
+async dispatcher across transports. The connection, HTTP pending, and
+dispatcher admission limits default to twice the largest selected concurrency.
+Dispatcher pending capacity defaults to four times that concurrency because a
+new request can arrive while a completed request still holds a coroutine cleanup
+slot. All limits are capped at 65,536. HTTP connection caps apply to sockets.
+For gRPC, the client multiplexes RPCs over independent channels. The driver
+assigns up to `--client-shard-size` lanes (64 by default) to each SDK client.
+Finite HTTP streams use two measurement coordinators when concurrency permits.
+They share a measurement window and use disjoint request lanes. Set
+`--client-coordinators` to compare against one coordinator. Linux results
+include total coordinator CPU time and the busiest coordinator's CPU time.
+
+The runner raises the soft descriptor limit to twice the expected socket count
+plus 128 where the hard limit permits. It attempts the coordinate when at
+least the expected socket count plus 128 descriptors are available. The limit
+and minimum are recorded per row. Requests default to a duration-only budget
+(`--requests 0`). A positive cap must cover the largest concurrency. Hitting
+the budget early marks the row incomplete.
+
+Time-weighted mean and peak client-side outstanding requests include SDK
+requests queued before transmission. Server admissions count tagged requests
+that reached the dispatch pipeline, with separate totals for warmup and
+measurement. A failed or forcibly terminated server may leave the admission
+totals unavailable. Graceful overload covers HTTP 429/503 and explicit
+dispatcher rejection. Server resource exhaustion uses evidence such as a gRPC
+thread pool failure or server-side OS errors. The runner also reports host
+descriptor, memory and process limit evidence and client submission failures.
+A row is incomplete when mean outstanding work falls below 90% of the target
+or mean established subscriptions fall below 90% for the subscription workload.
+For unary and finite streams, a throughput plateau and rising p95 across
+adjacent healthy coordinates can signal saturation. Process CPU utilization
+helps attribute possible saturation to the server or client.
+
+Every selected coordinate is retained in JSON, CSV, and Markdown, including
+startup failures, overloads, and incomplete measurements. An incomplete row
+has no paired throughput ratio. The profile exits with status 2 when it produces
+any failed or incomplete rows. Consult the recorded SUT log for process and
+transport failures. Choose a host with enough sockets, threads, and memory for
+the entire matrix when measuring server capacity.
+
 ### Subscription terminal phase diagnostics
 
 Subscription attribution is compiled out of normal SDK builds. Enable runtime

@@ -3,6 +3,11 @@
 
 #include "a2a/core/async_operation.h"
 
+#if defined(A2A_ENABLE_BENCHMARK_SUPPORT)
+#include <algorithm>
+
+#include "async_operation_benchmark.h"
+#endif
 #include <array>
 #include <cstddef>
 #include <deque>
@@ -53,6 +58,13 @@ class CompletionRuntime final : private NonCopyableOrMovable {
   }
   ~CompletionRuntime() { Stop(); }
 
+#if defined(A2A_ENABLE_BENCHMARK_SUPPORT)
+  void IncreaseOperationCapacity(std::size_t capacity) {
+    std::lock_guard lock(mutex_);
+    operation_capacity_ = std::max(capacity, operation_capacity_);
+  }
+#endif
+
   bool Admit(const std::shared_ptr<async_detail::Operation>& operation, std::chrono::milliseconds timeout) {
     std::call_once(started_, [this] {
       try {
@@ -65,7 +77,7 @@ class CompletionRuntime final : private NonCopyableOrMovable {
       std::rethrow_exception(startup_error_);
     }
     std::lock_guard lock(mutex_);
-    if (operations_.size() >= kMaximumOperations) {
+    if (operations_.size() >= operation_capacity_) {
       return false;
     }
     const auto now = Clock::now();
@@ -171,6 +183,11 @@ class CompletionRuntime final : private NonCopyableOrMovable {
   std::array<std::thread, kCompletionWorkers> workers_;
   std::thread timer_;
   bool stopping_ = false;
+#if defined(A2A_ENABLE_BENCHMARK_SUPPORT)
+  std::size_t operation_capacity_ = kMaximumOperations;
+#else
+  static constexpr std::size_t operation_capacity_ = kMaximumOperations;
+#endif
 };
 CompletionRuntime& Runtime() {
   static CompletionRuntime runtime;
@@ -179,6 +196,10 @@ CompletionRuntime& Runtime() {
 }  // namespace
 
 namespace async_detail {
+#if defined(A2A_ENABLE_BENCHMARK_SUPPORT)
+void IncreaseOperationCapacityForBenchmark(std::size_t capacity) { Runtime().IncreaseOperationCapacity(capacity); }
+#endif
+
 InitiationScope::InitiationScope() noexcept { ++g_initiation_depth; }
 InitiationScope::~InitiationScope() { --g_initiation_depth; }
 void EnterCallback() noexcept { ++g_callback_depth; }
