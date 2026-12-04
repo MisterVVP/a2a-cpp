@@ -150,6 +150,7 @@ jobs:
           set(CMAKE_CXX_FLAGS_INIT "-nostdinc++ -I$llvm_prefix/include/c++/v1 -D_LIBCPP_DISABLE_AVAILABILITY")
           set(CMAKE_EXE_LINKER_FLAGS_INIT "-L$llvm_prefix/lib/c++ -L$llvm_prefix/lib/unwind -Wl,-rpath,$llvm_prefix/lib/c++ -Wl,-rpath,$llvm_prefix/lib/unwind -lunwind")
           set(CMAKE_SHARED_LINKER_FLAGS_INIT "\${CMAKE_EXE_LINKER_FLAGS_INIT}")
+          include("$VCPKG_ROOT/scripts/toolchains/osx.cmake")
           TOOLCHAIN
             printf 'set(VCPKG_CHAINLOAD_TOOLCHAIN_FILE "%s/llvm.cmake")\n' "$scratch" >> "triplets/$triplet.cmake"
             cmake_args+=("-DVCPKG_CHAINLOAD_TOOLCHAIN_FILE=$scratch/llvm.cmake")
