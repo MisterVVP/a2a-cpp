@@ -152,12 +152,29 @@ jobs:
           set(CMAKE_SHARED_LINKER_FLAGS_INIT "\${CMAKE_EXE_LINKER_FLAGS_INIT}")
           include("$VCPKG_ROOT/scripts/toolchains/osx.cmake")
           TOOLCHAIN
-            printf 'set(VCPKG_CHAINLOAD_TOOLCHAIN_FILE "%s/llvm.cmake")\n' "$scratch" >> "triplets/$triplet.cmake"
+            cat >> "triplets/$triplet.cmake" <<TRIPLET
+          if(PORT STREQUAL "a2a-cpp")
+            set(VCPKG_CHAINLOAD_TOOLCHAIN_FILE "$scratch/llvm.cmake")
+          endif()
+          TRIPLET
             cmake_args+=("-DVCPKG_CHAINLOAD_TOOLCHAIN_FILE=$scratch/llvm.cmake")
           fi
 
-          "$VCPKG_ROOT/vcpkg" install --x-manifest-root="$scratch/manifest" --x-install-root="$installed" \
-            --triplet="$triplet" --host-triplet="$triplet" --overlay-triplets="$scratch/triplets"
+          if ! "$VCPKG_ROOT/vcpkg" install --x-manifest-root="$scratch/manifest" --x-install-root="$installed" \
+            --triplet="$triplet" --host-triplet="$triplet" --overlay-triplets="$scratch/triplets" 2>&1 | tee vcpkg-install.log; then
+            python - <<'PY'
+          import re
+          from pathlib import Path
+
+          log = Path("vcpkg-install.log").read_text(encoding="utf-8", errors="replace")
+          error = re.compile(r"error:|^CMake Error|^Undefined symbols", re.IGNORECASE)
+          failures = list(dict.fromkeys(line.strip() for line in log.splitlines() if error.search(line)))
+          if failures:
+              message = "\n".join(line[:500] for line in failures[-12:])
+              print("::error::" + message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))
+          PY
+            exit 1
+          fi
           echo "packages-installed=true" >> "$GITHUB_OUTPUT"
           if [[ "$RUNNER_OS" == Linux && "$FEATURES" == asio,postgres-store,signing ]]; then
             "$VCPKG_ROOT/vcpkg" install --dry-run --x-manifest-root="$repo" --x-install-root="$scratch/source-deps" \
