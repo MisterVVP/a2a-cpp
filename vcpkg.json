@@ -16,6 +16,12 @@
     }
   ],
   "features": {
+    "postgres-store": {
+      "description": "PostgreSQL task and push-notification stores",
+      "dependencies": [
+        "libpq"
+      ]
+    },
     "signing": {
       "description": "Ed25519 Agent Card signing",
       "dependencies": [

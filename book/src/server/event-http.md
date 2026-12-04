@@ -38,8 +38,8 @@ agent-card routes and response serialization. Root aliases the JSON-RPC path.
 ## Portable readiness design and dependency decision
 
 The listener uses Boost.Asio's native TCP operations: epoll on Linux, kqueue on
-macOS, and IOCP on Windows. Exactly one thread runs network completions. It owns
-all sockets, connection state, parser buffers, output queues and timers. Blocking
+macOS, and IOCP on Windows. Each connection stays on one network thread that
+owns its socket, parser buffers, output queue and timers. Blocking
 accept/read/write, per-connection threads, and sleep-based readiness polling are
 absent from this runtime. Partial socket writes continue through `async_write`.
 

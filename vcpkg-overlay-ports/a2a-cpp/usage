@@ -19,5 +19,9 @@ The asio feature builds the optional coroutine and event-driven HTTP server targ
 
     target_link_libraries(main PRIVATE a2a::asio)
 
-Enable asio and postgres-store together when required. PostgreSQL I/O remains synchronous.
+The signing feature builds the optional Agent Card signing target:
+
+    target_link_libraries(main PRIVATE a2a::signing)
+
+The features can be enabled together. PostgreSQL I/O remains synchronous.
 Async unary clients use a2a::client without the asio feature.

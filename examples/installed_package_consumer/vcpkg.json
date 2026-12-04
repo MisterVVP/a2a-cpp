@@ -3,5 +3,11 @@
   "version-string": "0.6.0",
   "dependencies": [
     "a2a-cpp"
+  ],
+  "overrides": [
+    {
+      "name": "simdjson",
+      "version": "3.12.3"
+    }
   ]
 }

@@ -154,7 +154,14 @@ requirements. Registered requirements without upstream fixtures remain
 ## CI evidence
 
 The [TCK workflow](https://github.com/MisterVVP/a2a-cpp/actions/workflows/tck.yml)
-uploads separate backend reports and logs. The main
-[CI workflow](https://github.com/MisterVVP/a2a-cpp/actions/workflows/ci.yml)
+uploads separate backend reports and logs. The release-branch run at
+`2f9f06f` checked out the TCK commit documented above. Each of the four
+profiles passed 246 compatibility tests with 17 conditional skips.
+[Release-branch TCK artifact](https://github.com/MisterVVP/a2a-cpp/actions/runs/47300973394/artifacts/15824672111)
+
+The v0.6.0 release sign-off is
+tracked in [#330](https://github.com/MisterVVP/a2a-cpp/issues/330). For SDK
+installation and performance evidence, see the [release notes](../releases.md).
+The main [CI workflow](https://github.com/MisterVVP/a2a-cpp/actions/workflows/ci.yml)
 also exercises SDK integration, interoperability, sanitizers and examples.
 See [contributor validation](../contributing/validation.md) for local SDK checks.

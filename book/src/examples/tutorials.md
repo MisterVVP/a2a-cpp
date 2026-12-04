@@ -44,7 +44,9 @@ This builds and installs the SDK, builds both tutorials as downstream projects, 
 
 ## Build the SDK for an individual Job Application run
 
-The native Job Application Assistant uses the installed CMake package:
+Both tutorials link the v0.6.0 SDK through the installed CMake package and use
+synchronous HTTP+JSON APIs from the default build. The native Job Application
+Assistant uses the following install prefix:
 
 ```bash
 export A2A_INSTALL_DIR="$PWD/build-tutorials/install"

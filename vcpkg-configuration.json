@@ -9,6 +9,7 @@
         "boost-*",
         "c-ares",
         "grpc",
+        "libpq",
         "openssl",
         "protobuf",
         "re2",

@@ -25,12 +25,12 @@ HTTP host. The bindings own their transports and route references. They do not
 create a socket listener, choose credentials, install signal handlers, or run an
 HTTP event loop.
 
-This constructor enables native async gRPC unary calls and public agent-card
-HTTP discovery, including the legacy discovery path. It does not register REST
-or JSON-RPC operation routes. Those async transports remain separate work.
-`ServerBindingsOptions::jsonrpc` is unused for async construction. The caller
-supplies a card advertising the implemented interfaces and capabilities; the
-helper does not rewrite or invalidate signed cards.
+The async bindings provide native gRPC unary and streaming calls and public
+agent-card HTTP discovery, including the legacy discovery path. For
+HTTP+JSON and JSON-RPC operations, construct the
+[event HTTP listener](event-http.md) with the dispatcher, card, and binding
+options. Supply an Agent Card advertising the interfaces and capabilities
+you serve. The helpers preserve the supplied card and any signatures.
 
 See the runnable [async gRPC application](https://github.com/MisterVVP/a2a-cpp/blob/main/examples/apps/async_grpc_server/main.cpp)
 and [timer-based coroutine application](https://github.com/MisterVVP/a2a-cpp/blob/main/examples/apps/asio_executor/main.cpp).

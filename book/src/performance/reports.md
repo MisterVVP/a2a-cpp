@@ -59,6 +59,59 @@ and resources from its fixture setup are included. Unsupported counters are
 `n/a`, not zero. Compare repeated substantial workloads and CPU-placement
 metadata before drawing conclusions from small differences.
 
+## v0.6.0 sync and async server measurements
+
+The following in-memory measurements come from the final #351 CI matrix on a
+single Linux x86-64 runner, using a Release build and two CPUs each for the
+server and client. Each row uses the same client mode on both servers. The C1
+rows use the three-second sustained workload. The C2048 rows use a 15-second
+window. All 24 C2048 rows recorded zero warmup and measured request errors.
+These are individual measurements on the CI host.
+[Raw matrix report](https://github.com/MisterVVP/a2a-cpp/actions/runs/47093805045/artifacts/15715025909)
+
+| Transport and workload | Offered concurrency | Successful ops/s, sync / async | Completion p99, sync / async |
+|---|---:|---:|---:|
+| gRPC GetTask | 1 | 7,036 / 6,234 | 0.187 / 0.217 ms |
+| HTTP+JSON finite stream | 1 | 5,547 / 3,122 | 0.256 / 0.412 ms |
+| gRPC GetTask | 2,048 | 17,853 / 23,197 | 439 / 180 ms |
+| gRPC suspended GetTask | 2,048 | 14,134 / 21,248 | 332 / 135 ms |
+| HTTP+JSON GetTask | 2,048 | 14,375 / 13,505 | 1,420 / 183 ms |
+| HTTP+JSON finite stream | 2,048 | 14,313 / 11,718 | 577 / 217 ms |
+
+Both server modes received the same 50 ms application delay for suspended
+GetTask. The coroutine executor awaited a timer, and the synchronous executor
+slept on its request thread. The short C1 runs favored synchronous completion.
+The C2048 HTTP+JSON rows show lower coroutine p99 with lower throughput for
+the selected workloads.
+
+For C2048 gRPC subscriptions, the sync and async servers averaged 2,034 and
+2,040 established streams, respectively. Their first-event p99 was 157 ms and
+56 ms. Server CPU was 16.38 and 2.62 seconds, peak RSS was 169 and 125 MiB, and
+peak thread counts were 2,066 and 31. Both clients peaked at 24 threads. At
+C2048 on HTTP+JSON, both modes averaged approximately 2,034 established
+streams. Server peaks were 2,058 and 23 threads, with RSS of 102 and 104 MiB.
+
+The event HTTP listener defaults to 1,024 connections and 128 pending
+requests, including streams. The async dispatcher defaults to 1,024 active
+requests and 1,024 pending coroutines. The blocking adapter has two backend
+workers and 1,024 pending operations by default. The callback client runtime
+allows 4,096 outstanding operations per process through callback return, with
+a second slot for the raw operation behind a default HTTP unary call. Each
+HTTP client also allows 4,096 native async transfers until reactor cleanup.
+
+For C2048, the benchmark sets the HTTP connection, HTTP pending request, and
+dispatcher admission limits to 4,096 each, and dispatcher pending capacity to
+8,192. It also raises the test driver's process-wide client capacity to 8,192
+and uses two measurement coordinators for finite HTTP streams. These settings
+allow the benchmark to offer C2048 without reaching the production defaults
+first. Server dispatch admission counts and client outstanding requests appear
+separately in the raw rows. [Scalability settings](workloads.md#optional-server-scalability-profile)
+
+A separate #351 local run used the optional profile with eight-second windows
+on a two-CPU Linux host. At C8192, gRPC subscriptions averaged 2,903 established
+streams on the synchronous server and 7,807 on the coroutine server. The
+synchronous row recorded 1,798 deadline errors and required forced shutdown.
+
 ## Google Benchmark trends
 
 The CI benchmark job keeps the existing hard threshold check and records
