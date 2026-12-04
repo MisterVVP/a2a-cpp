@@ -40,8 +40,10 @@ responses use the A2A 1.0.1 recommended `application/a2a+json` media type.
 ### Upstream TCK results
 
 The local Linux runs exercised all three bindings in each profile. The release
-base and candidate used the same TCK revision, bindings and SUT settings. Each
-previously passing mandatory requirement still passed on the same bindings.
+base and candidate used upstream TCK commit
+`5e6f37c2d38eb3d7684686243c34d365c83df49b` with the same bindings and SUT
+settings. Each previously passing mandatory requirement still passed on the
+same bindings. [Upstream TCK commit](https://github.com/a2aproject/a2a-tck/commit/5e6f37c2d38eb3d7684686243c34d365c83df49b)
 
 | SUT | Store | Mandatory suite | Full compatibility suite | Mandatory / overall requirement score |
 |---|---|---|---|---|
@@ -89,8 +91,11 @@ features. [Registry baseline](https://github.com/microsoft/vcpkg/blob/664933b8d3
 
 ## Reproduce the upstream suite
 
-CI pins upstream TCK revision `main`. Its
-vendored specification identifies A2A v1.0.1. The revision declares the expected
+CI checks out the upstream TCK's `main` branch, so the suite can change between
+runs. The commands below also default to `main`. Set `TCK_REF` to the commit
+listed above to reproduce the local validation snapshot.
+
+That snapshot vendors A2A v1.0.1. It declares the expected
 `ContentTypeNotSupportedError` for `CORE-SEND-003`, accepts both JSON media types
 in the mandatory HTTP error structure check, and defaults to the v1.0.1 media
 type in its recommendation check. It requires Python 3.15 or newer.
