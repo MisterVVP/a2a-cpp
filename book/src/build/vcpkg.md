@@ -6,9 +6,8 @@
 2. **Overlay port mode** for consuming `a2a-cpp` itself as a vcpkg package before it is available from a public registry.
 
 The repository root `vcpkg.json` declares protobuf, gRPC, curl, and simdjson.
-The root manifest and the installed-consumer example both select simdjson
-3.12.3. The example uses a current registry baseline for the rest of the
-dependency graph.
+The root manifest and the installed-consumer example use the same registry
+baseline. Both select simdjson 3.12.3 through a manifest override.
 
 ## Prerequisites
 

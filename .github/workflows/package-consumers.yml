@@ -22,7 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-15, windows-2022]
-        features: [default, 'asio,postgres-store,signing']
+        features: [default, all]
         exclude:
           - os: macos-15
             features: default
@@ -55,7 +55,6 @@ jobs:
           ref: ${{ steps.registry.outputs.ref }}
           path: .vcpkg
           fetch-depth: 0
-          filter: blob:none
       - name: Install build tools
         run: |
           case "$RUNNER_OS" in
@@ -67,7 +66,7 @@ jobs:
               brew install ninja autoconf automake libtool bison flex
               echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
               echo "$(brew --prefix flex)/bin" >> "$GITHUB_PATH"
-              if [[ "$FEATURES" == *asio* ]]; then brew install llvm; fi
+              if [[ "$FEATURES" == all ]]; then brew install llvm; fi
               ;;
           esac
         env:
@@ -81,18 +80,24 @@ jobs:
       - name: Bootstrap vcpkg on Unix
         if: runner.os != 'Windows'
         run: .vcpkg/bootstrap-vcpkg.sh -disableMetrics
-      - uses: actions/cache@v5
+      - uses: actions/cache/restore@v5
+        id: binaries
         with:
           path: ${{ runner.temp }}/package-binaries
           key: package-${{ runner.os }}-${{ runner.arch }}-${{ steps.registry.outputs.ref }}-${{ matrix.features }}-${{ hashFiles('vcpkg-overlay-ports/**', 'examples/installed_package_consumer/vcpkg*.json', '.github/workflows/package-consumers.yml') }}
           restore-keys: package-${{ runner.os }}-${{ runner.arch }}-${{ steps.registry.outputs.ref }}-
       - name: Build and run clean installed consumers
+        id: consumers
         env:
           FEATURES: ${{ matrix.features }}
         run: |
           set -euo pipefail
           repo="$PWD"
-          if [[ "$RUNNER_OS" == Windows ]]; then repo="$(pwd -W)"; fi
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            repo="$(pwd -W)"
+            export PATH="/c/Program Files/Git/bin:$PATH"
+          fi
+          if [[ "$FEATURES" == all ]]; then FEATURES=asio,postgres-store,signing; fi
           export VCPKG_ROOT="$repo/.vcpkg"
           mkdir -p "$RUNNER_TEMP/package-smoke" "$RUNNER_TEMP/package-binaries"
           export VCPKG_BINARY_SOURCES="clear;files,$RUNNER_TEMP/package-binaries,readwrite"
@@ -131,7 +136,12 @@ jobs:
           if [[ ! -f "$triplet_source" ]]; then triplet_source="$VCPKG_ROOT/triplets/community/$triplet.cmake"; fi
           test -f "$triplet_source"
           printf 'include("%s")\nset(VCPKG_BUILD_TYPE release)\n' "$triplet_source" > "triplets/$triplet.cmake"
-          cmake_toolchain=()
+          installed="$scratch/overlay"
+          cmake_args=("${generator[@]}"
+            -DCMAKE_BUILD_TYPE=Release -DVCPKG_MANIFEST_MODE=OFF
+            "-DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
+            "-DVCPKG_TARGET_TRIPLET=$triplet" "-DVCPKG_HOST_TRIPLET=$triplet"
+            "-DVCPKG_INSTALLED_DIR=$installed" "-DVCPKG_OVERLAY_TRIPLETS=$scratch/triplets")
           if [[ "$RUNNER_OS" == macOS && "$FEATURES" == *asio* ]]; then
             llvm_prefix="$(brew --prefix llvm)"
             cat > llvm.cmake <<TOOLCHAIN
@@ -142,22 +152,17 @@ jobs:
           set(CMAKE_SHARED_LINKER_FLAGS_INIT "\${CMAKE_EXE_LINKER_FLAGS_INIT}")
           TOOLCHAIN
             printf 'set(VCPKG_CHAINLOAD_TOOLCHAIN_FILE "%s/llvm.cmake")\n' "$scratch" >> "triplets/$triplet.cmake"
-            cmake_toolchain+=("-DVCPKG_CHAINLOAD_TOOLCHAIN_FILE=$scratch/llvm.cmake")
+            cmake_args+=("-DVCPKG_CHAINLOAD_TOOLCHAIN_FILE=$scratch/llvm.cmake")
           fi
 
-          installed="$scratch/overlay"
           "$VCPKG_ROOT/vcpkg" install --x-manifest-root="$scratch/manifest" --x-install-root="$installed" \
             --triplet="$triplet" --host-triplet="$triplet" --overlay-triplets="$scratch/triplets"
+          echo "packages-installed=true" >> "$GITHUB_OUTPUT"
           if [[ "$RUNNER_OS" == Linux && "$FEATURES" == asio,postgres-store,signing ]]; then
             "$VCPKG_ROOT/vcpkg" install --dry-run --x-manifest-root="$repo" --x-install-root="$scratch/source-deps" \
               --triplet="$triplet" --host-triplet="$triplet" --overlay-triplets="$scratch/triplets" \
               --x-feature=asio --x-feature=postgres-store --x-feature=signing
           fi
-          cmake_args=("${generator[@]}" "${cmake_toolchain[@]}"
-            -DCMAKE_BUILD_TYPE=Release -DVCPKG_MANIFEST_MODE=OFF
-            "-DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
-            "-DVCPKG_TARGET_TRIPLET=$triplet" "-DVCPKG_HOST_TRIPLET=$triplet"
-            "-DVCPKG_INSTALLED_DIR=$installed" "-DVCPKG_OVERLAY_TRIPLETS=$scratch/triplets")
           asio=OFF postgres=OFF signing=OFF
           if [[ "$FEATURES" == *asio* ]]; then asio=ON; fi
           if [[ "$FEATURES" == *postgres-store* ]]; then postgres=ON; fi
@@ -175,20 +180,20 @@ jobs:
           if [[ "$asio" == ON ]]; then apps+=(async_grpc_server event_http_server); fi
           for origin in overlay source; do
             prefix="$installed/$triplet"
-            package_args=()
+            package_args=("${cmake_args[@]}")
             if [[ "$origin" == source ]]; then
               prefix="$sdk_prefix"
               package_args+=("-Da2a_cpp_DIR=$prefix/lib/cmake/a2a_cpp")
             fi
             cmake -S "$repo/tests/package_consumer" -B "probe-$origin" \
-              "${cmake_args[@]}" "${package_args[@]}" "-DEXPECTED_PREFIX=$prefix" \
+              "${package_args[@]}" "-DEXPECTED_PREFIX=$prefix" \
               "-DEXPECT_ASIO=$asio" "-DEXPECT_POSTGRES=$postgres" "-DEXPECT_SIGNING=$signing"
             cmake --build "probe-$origin" --config Release --parallel 2
             ctest --test-dir "probe-$origin" -C Release --output-on-failure --no-tests=error
             for app in "${apps[@]}"; do
               build="example-$origin-$app"
               cmake -S "$repo/examples/installed_package_consumer" -B "$build" \
-                "${cmake_args[@]}" "${package_args[@]}" "-DA2A_EXAMPLE_APP=$app"
+                "${package_args[@]}" "-DA2A_EXAMPLE_APP=$app"
               cmake --build "$build" --config Release --parallel 2
               if [[ "$RUNNER_OS" == Windows ]]; then
                 "./$build/Release/a2a_example.exe" --smoke
@@ -197,3 +202,9 @@ jobs:
               fi
             done
           done
+      - name: Cache built packages
+        if: always() && steps.consumers.outputs.packages-installed == 'true' && steps.binaries.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/package-binaries
+          key: ${{ steps.binaries.outputs.cache-primary-key }}
