@@ -7,7 +7,10 @@
   "supports": "!uwp",
   "dependencies": [
     "curl",
-    "grpc",
+    {
+      "name": "grpc",
+      "version>=": "1.41.0"
+    },
     "protobuf",
     {
       "name": "grpc",
@@ -31,6 +34,15 @@
     }
   ],
   "features": {
+    "signing": {
+      "description": "Ed25519 Agent Card signing support.",
+      "dependencies": [
+        {
+          "name": "openssl",
+          "version>=": "3.0.8"
+        }
+      ]
+    },
     "postgres-store": {
       "description": "Build PostgreSQL-backed A2A task and push-notification stores.",
       "dependencies": [

@@ -77,17 +77,20 @@ The [release-base CI run](https://github.com/MisterVVP/a2a-cpp/actions/runs/4710
 also passed macOS tests, sanitizers and HTTP SSE interoperability. Those results
 apply to release-base commit `eb6ced0d8e59b4ecc1a90429d8ece711fa4920a2`.
 
-The local SDK suite passed 1,263 tests with three conditional skips. Eleven
-tests covering concurrency, cancellation, backpressure and saturation passed
-five consecutive runs each. The required gRPC and HTTP+JSON performance smoke
-completed 54 workload rows with zero errors.
+The local candidate SDK suite registered 1,264 tests with 1,261 passes and
+three conditional skips. Earlier release-base checks ran eleven tests covering
+concurrency, cancellation, backpressure and saturation five times each.
+The required gRPC and HTTP+JSON performance smoke completed 54 workload rows
+with zero errors.
 
 The SDK signing checks separately cover RFC 8785 canonicalization and verify
 that invalid JSON literals in an Agent Card are rejected before key resolution.
 The existing vcpkg registry baseline lists gRPC 1.81.1. Published gRPC advisory
-ranges include this version, including findings for C++ memory exhaustion and
-xDS routing. Vulnerability exposure depends on the resolved package and enabled
-features. [Registry baseline](https://github.com/microsoft/vcpkg/blob/664933b8d385dfc01f4e0cdff4c7c74e71f6a740/versions/baseline.json) · [C++ advisory](https://github.com/grpc/grpc/security/advisories/GHSA-hf3w-6hpw-qp67) · [xDS advisory](https://github.com/grpc/grpc/security/advisories/GHSA-v2cv-hgj4-927q)
+ranges include this version for C++ memory exhaustion, xDS routing, and
+Channelz v2. The Channelz advisory requires the application to expose the
+optional service, which the SDK does not activate. Vulnerability exposure
+depends on the resolved package and enabled features.
+[Registry baseline](https://github.com/microsoft/vcpkg/blob/664933b8d385dfc01f4e0cdff4c7c74e71f6a740/versions/baseline.json) · [C++ advisory](https://github.com/grpc/grpc/security/advisories/GHSA-hf3w-6hpw-qp67) · [xDS advisory](https://github.com/grpc/grpc/security/advisories/GHSA-v2cv-hgj4-927q) · [Channelz advisory](https://github.com/grpc/grpc/security/advisories/GHSA-mp3j-8555-cjpj)
 
 ## Reproduce the upstream suite
 
@@ -154,7 +157,14 @@ requirements. Registered requirements without upstream fixtures remain
 ## CI evidence
 
 The [TCK workflow](https://github.com/MisterVVP/a2a-cpp/actions/workflows/tck.yml)
-uploads separate backend reports and logs. The main
-[CI workflow](https://github.com/MisterVVP/a2a-cpp/actions/workflows/ci.yml)
+uploads separate backend reports and logs. The release-branch run at
+`2f9f06f` checked out the TCK commit documented above. Each of the four
+profiles passed 246 compatibility tests with 17 conditional skips.
+[Release-branch TCK artifact](https://github.com/MisterVVP/a2a-cpp/actions/runs/47300973394/artifacts/15824672111)
+
+The v0.6.0 release sign-off is
+tracked in [#330](https://github.com/MisterVVP/a2a-cpp/issues/330). For SDK
+installation and performance evidence, see the [release notes](../releases.md).
+The main [CI workflow](https://github.com/MisterVVP/a2a-cpp/actions/workflows/ci.yml)
 also exercises SDK integration, interoperability, sanitizers and examples.
 See [contributor validation](../contributing/validation.md) for local SDK checks.

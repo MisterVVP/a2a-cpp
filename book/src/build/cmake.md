@@ -12,6 +12,7 @@
 - Optional: Boost 1.92+ headers and CMake package configuration when `A2A_ENABLE_ASIO=ON`
   for [coroutine executors](../server/asio-coroutines.md).
 - Optional: PostgreSQL client libraries when `A2A_ENABLE_POSTGRES_STORE=ON`.
+- Optional: OpenSSL 3.0+ when `A2A_ENABLE_SIGNING=ON`.
 
 On Ubuntu-like systems, the repository helper installs the dependencies used by CI:
 
@@ -82,7 +83,9 @@ That script runs the same main gates expected before a code PR: formatting, conf
 | `A2A_BUILD_EXAMPLES` | `ON` | Compatibility/message-only option for the root build today; curated examples are built as standalone consumers from `examples/fetch_content_consumer` or `examples/installed_package_consumer`. |
 | `A2A_BUILD_BENCHMARKS` | `OFF` | Builds benchmark targets under `benchmarks/`. |
 | `A2A_ENABLE_LIBCURL` | `ON` | Enables the default libcurl-backed outbound HTTP implementation when libcurl is found. Disable it to require injected requesters/fetchers. |
+| `A2A_ENABLE_ASIO` | `OFF` | Builds the coroutine server runtime, callback gRPC server, and event-driven HTTP listener. |
 | `A2A_ENABLE_POSTGRES_STORE` | `OFF` | Builds PostgreSQL-backed store targets when PostgreSQL dependencies are available. |
+| `A2A_ENABLE_SIGNING` | `OFF` | Builds Ed25519 Agent Card signing and verification. |
 
 ## Generated protobuf headers
 
@@ -98,7 +101,9 @@ Install the SDK to a prefix:
 cmake --install build --prefix /tmp/a2a-cpp-install
 ```
 
-The install tree includes public headers, generated protobuf headers, libraries, and package configuration files under `lib/cmake/a2a_cpp`.
+For Visual Studio, pass `--config RelWithDebInfo` if you built that configuration.
+The install tree includes public headers, generated protobuf headers, libraries,
+and package configuration files under `${CMAKE_INSTALL_LIBDIR}/cmake/a2a_cpp`.
 
 A downstream project can then consume the installed package:
 
@@ -110,13 +115,17 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-find_package(a2a_cpp CONFIG REQUIRED)
+find_package(a2a_cpp 0.6.0 EXACT CONFIG REQUIRED)
 
 add_executable(my_a2a_app main.cpp)
 target_link_libraries(my_a2a_app PRIVATE a2a::client a2a::server a2a::core)
 ```
 
-Configure that downstream project with `CMAKE_PREFIX_PATH` pointing at the install prefix:
+Configure that downstream project with `CMAKE_PREFIX_PATH` pointing at the SDK
+install prefix and any dependency prefixes outside normal search paths. If you
+built the SDK with vcpkg, use the same toolchain and triplets on the consumer's
+first configure. Build and install the same configuration on multi-config
+generators.
 
 ```bash
 cmake -S path/to/app -B build-app \
@@ -136,7 +145,6 @@ include(FetchContent)
 set(A2A_ENABLE_TESTING OFF CACHE BOOL "" FORCE)
 set(A2A_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(A2A_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
-set(A2A_ENABLE_POSTGRES_STORE OFF CACHE BOOL "" FORCE)
 
 FetchContent_Declare(
   a2a_cpp
@@ -157,11 +165,16 @@ Common exported targets include:
 - `a2a::core` for shared core types and utilities.
 - `a2a::client` for client APIs.
 - `a2a::server` for server APIs.
-- `a2a::http` for HTTP support internals used by higher-level targets.
+- `a2a::http` for the HTTP client support used by higher-level targets.
 - `a2a::proto_generated` for generated protobuf bindings.
+- `a2a::asio` when the coroutine server runtime is enabled.
 - `a2a::store_postgres` when PostgreSQL store support is enabled.
+- `a2a::signing` when Agent Card signing is enabled.
 
 Most applications should link the smallest set they use. The examples link `a2a::client`, `a2a::server`, and `a2a::core` for a combined client/server sample.
+The installed configuration exposes `A2A_CPP_HAS_ASIO`,
+`A2A_CPP_HAS_POSTGRES_STORE`, `A2A_CPP_HAS_AGENT_CARD_SIGNING`, and
+`A2A_CPP_HAS_LIBCURL`. Optional features are selected when building the SDK.
 
 ## Build the curated examples
 

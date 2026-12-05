@@ -85,27 +85,31 @@ reviewed commit for reproducible builds. See the complete
 ## Use an installed CMake package
 
 ```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DA2A_ENABLE_TESTING=OFF
 cmake --build build --parallel
-cmake --install build --prefix /tmp/a2a-cpp-install
+cmake --install build --config RelWithDebInfo --prefix /tmp/a2a-cpp-install
 ```
 
 ```cmake
-find_package(a2a_cpp CONFIG REQUIRED)
+find_package(a2a_cpp 0.6.0 EXACT CONFIG REQUIRED)
 
 target_link_libraries(my_agent PRIVATE a2a::client a2a::server a2a::core)
 ```
 
-See the [CMake integration](https://mistervvp.github.io/a2a-cpp/build/cmake.html) and
+Set `CMAKE_PREFIX_PATH` to the SDK install prefix and any additional dependency
+prefixes. If the SDK was built with vcpkg, pass the same toolchain and triplets
+when configuring the consumer. See the [CMake integration](https://mistervvp.github.io/a2a-cpp/build/cmake.html) and
 [vcpkg](https://mistervvp.github.io/a2a-cpp/build/vcpkg.html) guides for additional workflows.
 
 ## Opt in to async APIs
 
-Async unary clients link `a2a::client`. Coroutine servers, native async gRPC
+Async unary clients link `a2a::client` and work with the default package without
+Boost. Coroutine servers, native async gRPC
 and the event-driven HTTP/SSE server additionally require Boost 1.92.0+,
 `-DA2A_ENABLE_ASIO=ON` when building the SDK, and `a2a::asio`.
-With the vcpkg overlay, select `a2a-cpp[asio]` or
-`a2a-cpp[asio,postgres-store]`. PostgreSQL store I/O remains synchronous.
+The vcpkg overlay supports `asio`, `postgres-store`, and `signing` separately
+or together. PostgreSQL store I/O remains synchronous. Deploy the event HTTP
+listener behind a reverse proxy for HTTPS or HTTP/2.
 
 See [consumer setup](https://mistervvp.github.io/a2a-cpp/build/consumers.html)
 for installed and FetchContent examples, the
@@ -113,7 +117,8 @@ for installed and FetchContent examples, the
 [coroutine guide](https://mistervvp.github.io/a2a-cpp/server/asio-coroutines.html),
 and [event HTTP guide](https://mistervvp.github.io/a2a-cpp/server/event-http.html).
 Review the [migration notes](https://mistervvp.github.io/a2a-cpp/releases.html)
-for pagination, JSON parsing and dependency changes.
+for pagination, JSON parsing and dependency changes, and see the
+[measured server trade-offs](https://mistervvp.github.io/a2a-cpp/releases.html#measured-server-trade-offs).
 
 ## Examples
 

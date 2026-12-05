@@ -142,11 +142,13 @@ that may still be referenced by an outstanding operation.
 Coroutine frames and scheduling have a cost. Benchmark the application's actual
 I/O workload before making throughput claims.
 
-Blocking database, security, interceptor, and outbound operations still require
-bounded backend workers or genuinely asynchronous implementations. Native async
-JSON-RPC/HTTP+JSON listeners and asynchronous PostgreSQL stores remain separate
-work. [Coroutine streaming](async-streaming.md) is available through the same
-executor and native gRPC service.
+Security policies and interceptor hooks run synchronously on the dispatch path.
+Keep them short. Wrapping a blocking database or outbound call in a coroutine
+still occupies its worker. Use bounded backend workers for blocking application
+I/O or await a genuinely asynchronous implementation. The PostgreSQL store uses
+synchronous libpq even with the blocking executor adapter. Coroutine unary and
+streaming calls use the native gRPC service or the
+[event-driven HTTP+JSON / JSON-RPC listener](event-http.md).
 
 For the focused ThreadSanitizer profile, enable the optional target explicitly and
 supply the installed Boost prefix through `CMAKE_PREFIX_PATH`:

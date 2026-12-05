@@ -84,7 +84,9 @@ The script first checks `VCPKG_ROOT`, then searches for `vcpkg.exe` or `vcpkg` o
 
 Override `VCPKG_ROOT`, `VCPKG_TARGET_TRIPLET`, or `VCPKG_HOST_TRIPLET` before running the script when needed. Keep the resolved `VCPKG_ROOT` value for the CMake configuration step below; do not reset it to `$HOME/vcpkg` when the script found vcpkg elsewhere.
 
-The root manifest does not install PostgreSQL client libraries. For PostgreSQL-enabled Windows builds, use a vcpkg manifest that includes `libpq`, or consume the SDK through the repository overlay port with its `postgres-store` feature. See [Build with vcpkg](../build/vcpkg.md#enable-postgresql-store-support).
+For PostgreSQL-enabled Windows builds, select the root manifest's
+`postgres-store` feature and enable `A2A_ENABLE_POSTGRES_STORE`, or select the
+overlay port's `postgres-store` feature. See [Build with vcpkg](../build/vcpkg.md#enable-optional-features).
 
 ## Configure from source
 
