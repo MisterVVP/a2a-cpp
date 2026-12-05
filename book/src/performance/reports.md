@@ -34,7 +34,7 @@ CI labels its short coverage runs `baseline`. The `sustained` rows use at least
 250 ms of warmup, three-second measurements, and concurrency 1 and 64. The
 `task-creation` workload covers 24 wire configurations with 2,000 measured
 requests per configuration. It uses both client APIs and server modes on all
-three transports at concurrency 1 and 64. The `scalability` rows cover C2048
+three transports at concurrency 1 and 64. The `scalability` rows cover C1024 and C2048
 with the bounded async client. Their detailed table includes incomplete
 measurements, client-side outstanding requests, server admissions, and failure
 signals. Long-lived subscriptions use mean and peak established streams,
@@ -45,8 +45,9 @@ below 1 a regression, near 1 parity. With explicit local repetitions, latency
 summaries use medians of run percentiles rather than pooled percentiles.
 Unmatched cases show `n/a`. Errors, incomplete operation counts, missing
 repetitions, and duplicate repetitions invalidate comparisons. CI fails for
-invalid legacy comparisons or missing scalability coordinates. Incomplete
-C2048 coordinates are retained as report-only measurements.
+invalid legacy comparisons, missing scalability coordinates, or a scalability
+level with zero successful in-window completions. Incomplete scalability
+coordinates are retained as report-only measurements.
 Ratios are report-only while CI variance is assessed. Existing Google Benchmark
 thresholds and PostgreSQL diagnostic profiles retain their behavior.
 
@@ -106,6 +107,14 @@ and uses two measurement coordinators for finite HTTP streams. These settings
 allow the benchmark to offer C2048 without reaching the production defaults
 first. Server dispatch admission counts and client outstanding requests appear
 separately in the raw rows. [Scalability settings](workloads.md#optional-server-scalability-profile)
+
+A later CI run recorded 1,619 mean outstanding async gRPC GetTask requests at
+C2048 with a peak of 2,048 and zero request errors. The 79% mean fell below the
+90% validity threshold. The server and client used 32.01 and 31.11 CPU seconds over 16.22
+seconds on two CPUs each. The single measurement coordinator used 13.31 CPU
+seconds during the 15-second measurement and drain. With the same allocation,
+the suspended GetTask case averaged 2,008 outstanding requests.
+[Raw matrix report](https://github.com/MisterVVP/a2a-cpp/actions/runs/47438522363/artifacts/15897872823)
 
 A separate #351 local run used the optional profile with eight-second windows
 on a two-CPU Linux host. At C8192, gRPC subscriptions averaged 2,903 established

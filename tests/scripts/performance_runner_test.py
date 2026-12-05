@@ -39,7 +39,7 @@ def load_runner_module():
 
 
 class PerformanceRunnerTest(unittest.TestCase):
-    def test_ci_profile_combines_old_workloads_and_c2048_in_one_report(self):
+    def test_ci_profile_combines_workloads_and_scalability_levels_in_one_report(self):
         runner = load_runner_module()
         legacy = self.make_result("inmemory", None, "wire_grpc", "grpc", 1, 10, 2)
         legacy.update(scenario="GetTask_ExistingTask", client_execution_mode="sync", configured_requests=10,
@@ -47,9 +47,10 @@ class PerformanceRunnerTest(unittest.TestCase):
         pair = [dict(legacy, server_execution_mode=mode) for mode in COMPARISON_MODES]
 
         def scalability_results(config, _wire):
-            return [dict(row, scenario=scenario, concurrency=2048, scalability_status="incomplete",
+            return [dict(row, scenario=scenario, concurrency=concurrency, client_execution_mode="async",
+                         scalability_status="incomplete",
                          scalability_signals=["concurrency_shortfall"], repetition=1, completed_in_window=5)
-                    for scenario in config.scenarios for row in pair]
+                    for concurrency in config.concurrency_levels for scenario in config.scenarios for row in pair]
 
         with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {}, clear=True), \
              mock.patch.object(runner, "prepare_comparison_executables", return_value=Path("driver")) as prepare, \
@@ -68,23 +69,44 @@ class PerformanceRunnerTest(unittest.TestCase):
                 csv_workloads = {row["workload"] for row in csv.DictReader(csv_file)}
 
         self.assertEqual({"baseline", "sustained", "task-creation", "scalability"}, csv_workloads)
-        self.assertEqual(14, len(result["results"]))
-        self.assertEqual(6, len(result["sync_async_comparisons"]))
+        self.assertEqual(22, len(result["results"]))
+        self.assertEqual(9, len(result["sync_async_comparisons"]))
         self.assertEqual(1, summary.count("# A2A performance test summary"))
         self.assertEqual(1, summary.count("## Sync / async server comparison"))
-        self.assertRegex(summary, r"\| scalability \| C2048 \| 8 \| \d+ \| \d+ \| 0 \| 8 \|")
-        self.assertIn("| scalability | GetTask_ExistingTask | grpc | inmemory | 2048 |", summary)
+        self.assertRegex(summary, r"\| scalability \| C1024, C2048 \| 16 \| \d+ \| \d+ \| 0 \| 16 \|")
+        for concurrency in (1024, 2048):
+            self.assertIn(f"| scalability | GetTask_ExistingTask | grpc | inmemory | {concurrency} | async | n/a | n/a | n/a |",
+                          summary)
 
     def test_ci_profile_requires_a_complete_set_of_scalability_coordinates(self):
         runner = load_runner_module()
         config = runner.parse_args(["--profile", "ci", "--transports", "grpc"])
         scalability = dict(runner.ci_workloads(config))[runner.SCALABILITY_PROFILE]
-        rows = [dict(transport="grpc", scenario=scenario, server_execution_mode=mode, concurrency=2048)
-                for scenario in scalability.scenarios for mode in COMPARISON_MODES]
-        with self.assertRaisesRegex(ValueError, "every C2048 coordinate exactly once"):
+        self.assertEqual(scalability.concurrency_levels, (1024, 2048))
+        self.assertEqual(scalability.scalability.dispatcher_admission_limit, 4096)
+        self.assertEqual(scalability.scalability.dispatcher_pending_limit, 8192)
+        rows = [dict(transport="grpc", scenario=scenario, server_execution_mode=mode, concurrency=concurrency)
+                for concurrency in (1024, 2048) for scenario in scalability.scenarios for mode in COMPARISON_MODES]
+        with self.assertRaisesRegex(ValueError, "every coordinate exactly once at C1024, C2048"):
             runner.validate_ci_scalability_results(scalability, rows[:-1] + rows[:1])
-        with self.assertRaisesRegex(ValueError, "no successful operation completions"):
+        with self.assertRaisesRegex(ValueError, "no successful operation completions at C1024, C2048"):
             runner.validate_ci_scalability_results(scalability, rows)
+        for row in rows:
+            row["completed_in_window"] = int(row["concurrency"] == 1024)
+        with self.assertRaisesRegex(ValueError, "no successful operation completions at C2048"):
+            runner.validate_ci_scalability_results(scalability, rows)
+        rows[-1]["completed_in_window"] = 1
+        runner.validate_ci_scalability_results(scalability, rows)
+
+    def test_scalability_preserves_ninety_percent_concurrency_threshold(self):
+        runner = load_runner_module()
+        for concurrency in (1024, 2048):
+            with self.subTest(concurrency=concurrency):
+                row = dict(scenario="GetTask_ExistingTask", concurrency=concurrency, operations=concurrency,
+                           completed_in_window=concurrency, mean_outstanding_requests=concurrency * 0.9)
+                self.assertEqual([], runner.scalability_signals(row, False))
+                row["mean_outstanding_requests"] -= 0.01
+                self.assertEqual(["concurrency_shortfall"], runner.scalability_signals(row, False))
 
     def test_scalability_profile_uses_duration_and_capacity_headroom(self):
         runner = load_runner_module()
@@ -99,9 +121,19 @@ class PerformanceRunnerTest(unittest.TestCase):
             self.assertEqual(config.scalability.coordinators_for(runner.SCALABILITY_FINITE_STREAM, "http_json", 2048), 2)
             self.assertEqual(config.scalability.coordinators_for(runner.SCALABILITY_FINITE_STREAM, "grpc", 2048), 1)
             self.assertEqual(config.scalability.coordinators_for(runner.SCALABILITY_SUBSCRIPTIONS, "http_json", 2048), 1)
+            self.assertEqual(config.scalability.coordinators_for(runner.SCALABILITY_GET_TASK, "grpc", 512), 1)
+            self.assertEqual(config.scalability.coordinators_for(runner.SCALABILITY_GET_TASK, "grpc", 1024), 2)
+            self.assertEqual(config.scalability.coordinators_for(runner.SCALABILITY_GET_TASK, "grpc", 2048), 2)
+            self.assertEqual(config.scalability.coordinators_for(runner.SCALABILITY_SUSPENDED, "grpc", 2048), 1)
+            self.assertEqual(config.scalability.coordinators_for(runner.SCALABILITY_GET_TASK, "http_json", 2048), 1)
             self.assertGreater(config.duration_seconds, 0)
             with self.assertRaisesRegex(ValueError, "at least the largest concurrency"):
                 runner.parse_args(["--profile", "scalability", "--requests", "1000"])
+
+    def test_scalability_explicit_coordinators_override_the_default(self):
+        runner = load_runner_module()
+        config = runner.parse_args(["--profile", "scalability", "--client-coordinators", "1"])
+        self.assertEqual(config.scalability.coordinators_for(runner.SCALABILITY_GET_TASK, "grpc", 2048), 1)
 
     def test_scalability_preserves_failed_coordinate(self):
         runner = load_runner_module()
@@ -154,14 +186,15 @@ class PerformanceRunnerTest(unittest.TestCase):
             dict(coordinate, concurrency=512, throughput_ops_per_sec=104, latency_ms={"p95": 20},
                  server_cpu_seconds=10, client_cpu_seconds=4, scalability_signals=[]),
             dict(coordinate, concurrency=1024, throughput_ops_per_sec=106, latency_ms={"p95": 28},
-                 server_cpu_seconds=8, client_cpu_seconds=10, scalability_status="incomplete",
+                 server_cpu_seconds=10, client_cpu_seconds=10, scalability_status="incomplete",
                  scalability_signals=["concurrency_shortfall"]),
         ]
         with mock.patch.object(runner, "cpu_assignment", return_value=(0,)), \
              mock.patch.object(runner, "cpu_quota", return_value="max 100000"):
             runner.mark_scalability_bottlenecks(config, rows)
         self.assertEqual(rows[1]["scalability_signals"], ["server_saturation"])
-        self.assertEqual(rows[2]["scalability_signals"], ["concurrency_shortfall", "client_bottleneck"])
+        self.assertEqual(rows[2]["scalability_signals"],
+                         ["concurrency_shortfall", "client_bottleneck", "server_saturation"])
 
     def test_scalability_continues_after_server_startup_failure(self):
         runner = load_runner_module()
@@ -184,7 +217,8 @@ class PerformanceRunnerTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             subprocess.run([str(RUNNER), "--profile", "scalability", "--transports", "http_json",
                             "--scenarios", ",".join(scenarios), "--concurrency", "4", "--duration-seconds", "0.8",
-                            "--warmup-seconds", "0.1", "--stream-hold-ms", "100", "--report-dir", directory],
+                            "--warmup-seconds", "0.1", "--stream-hold-ms", "100", "--client-coordinators", "2",
+                            "--report-dir", directory],
                            cwd=ROOT, check=True, capture_output=True, text=True)
             results = json.loads((Path(directory) / "results.json").read_text())["results"]
             with (Path(directory) / "results.csv").open() as csv_file:
@@ -194,6 +228,7 @@ class PerformanceRunnerTest(unittest.TestCase):
                          {(scenario, mode) for scenario in scenarios for mode in COMPARISON_MODES})
         for row in results:
             self.assertEqual(row["client_execution_mode"], "async")
+            self.assertEqual(row["client_coordinators"], 2)
             self.assertEqual(row["peak_outstanding_requests"], 4)
             self.assertGreater(row["mean_outstanding_requests"], 3.6)
             self.assertGreater(row["completed_in_window"], 0)
