@@ -1,11 +1,14 @@
 {
   "name": "a2a-cpp",
-  "version-semver": "0.5.2",
+  "version-semver": "0.6.0",
   "description": "C++ SDK for the Agent2Agent (A2A) Protocol",
   "license": "Apache-2.0",
   "dependencies": [
     "protobuf",
-    "grpc",
+    {
+      "name": "grpc",
+      "version>=": "1.41.0"
+    },
     "curl",
     {
       "name": "simdjson",
@@ -13,6 +16,12 @@
     }
   ],
   "features": {
+    "postgres-store": {
+      "description": "PostgreSQL task and push-notification stores",
+      "dependencies": [
+        "libpq"
+      ]
+    },
     "signing": {
       "description": "Ed25519 Agent Card signing",
       "dependencies": [
@@ -21,9 +30,19 @@
           "version>=": "3.0.8"
         }
       ]
+    },
+    "asio": {
+      "description": "Boost.Asio coroutine executor support",
+      "dependencies": [
+        {
+          "name": "boost-asio",
+          "version>=": "1.92.0",
+          "default-features": false
+        }
+      ]
     }
   },
-  "builtin-baseline": "3426db05b996481ca31e95fff3734cf23e0f51bc",
+  "builtin-baseline": "664933b8d385dfc01f4e0cdff4c7c74e71f6a740",
   "homepage": "https://mistervvp.github.io/a2a-cpp/",
   "overrides": [
     {

@@ -4,12 +4,14 @@ vcpkg_check_features(
     OUT_FEATURE_OPTIONS FEATURE_OPTIONS
     FEATURES
         postgres-store A2A_ENABLE_POSTGRES_STORE
+        asio A2A_ENABLE_ASIO
+        signing A2A_ENABLE_SIGNING
 )
 
 vcpkg_from_git(
     OUT_SOURCE_PATH SOURCE_PATH
     URL "https://github.com/MisterVVP/a2a-cpp.git"
-    REF v0.5.2
+    REF 2f9f06f74a8421f366d9ef8c2fba95c0ed572f38
 )
 
 vcpkg_cmake_configure(

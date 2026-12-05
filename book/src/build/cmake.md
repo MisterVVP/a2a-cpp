@@ -7,8 +7,12 @@
 - CMake 3.25 or newer.
 - A C++20 compiler.
 - Protobuf and gRPC development packages.
+- simdjson 3.0+ for SDK JSON parsing, including builds with signing disabled.
 - Optional: libcurl for the default buffered outbound HTTP implementation.
+- Optional: Boost 1.92+ headers and CMake package configuration when `A2A_ENABLE_ASIO=ON`
+  for [coroutine executors](../server/asio-coroutines.md).
 - Optional: PostgreSQL client libraries when `A2A_ENABLE_POSTGRES_STORE=ON`.
+- Optional: OpenSSL 3.0+ when `A2A_ENABLE_SIGNING=ON`.
 
 On Ubuntu-like systems, the repository helper installs the dependencies used by CI:
 
@@ -19,7 +23,7 @@ On Ubuntu-like systems, the repository helper installs the dependencies used by 
 On macOS, install equivalent packages with Homebrew:
 
 ```bash
-brew install cmake ninja protobuf grpc re2 abseil curl
+brew install cmake ninja protobuf grpc re2 abseil curl simdjson
 ```
 
 On Windows, install Visual Studio 2022 with the **Desktop development with C++** workload and Git for Windows. Then run the repository dependency helper from Git Bash:
@@ -79,7 +83,9 @@ That script runs the same main gates expected before a code PR: formatting, conf
 | `A2A_BUILD_EXAMPLES` | `ON` | Compatibility/message-only option for the root build today; curated examples are built as standalone consumers from `examples/fetch_content_consumer` or `examples/installed_package_consumer`. |
 | `A2A_BUILD_BENCHMARKS` | `OFF` | Builds benchmark targets under `benchmarks/`. |
 | `A2A_ENABLE_LIBCURL` | `ON` | Enables the default libcurl-backed outbound HTTP implementation when libcurl is found. Disable it to require injected requesters/fetchers. |
+| `A2A_ENABLE_ASIO` | `OFF` | Builds the coroutine server runtime, callback gRPC server, and event-driven HTTP listener. |
 | `A2A_ENABLE_POSTGRES_STORE` | `OFF` | Builds PostgreSQL-backed store targets when PostgreSQL dependencies are available. |
+| `A2A_ENABLE_SIGNING` | `OFF` | Builds Ed25519 Agent Card signing and verification. |
 
 ## Generated protobuf headers
 
@@ -95,7 +101,9 @@ Install the SDK to a prefix:
 cmake --install build --prefix /tmp/a2a-cpp-install
 ```
 
-The install tree includes public headers, generated protobuf headers, libraries, and package configuration files under `lib/cmake/a2a_cpp`.
+For Visual Studio, pass `--config RelWithDebInfo` if you built that configuration.
+The install tree includes public headers, generated protobuf headers, libraries,
+and package configuration files under `${CMAKE_INSTALL_LIBDIR}/cmake/a2a_cpp`.
 
 A downstream project can then consume the installed package:
 
@@ -107,13 +115,17 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-find_package(a2a_cpp CONFIG REQUIRED)
+find_package(a2a_cpp 0.6.0 EXACT CONFIG REQUIRED)
 
 add_executable(my_a2a_app main.cpp)
 target_link_libraries(my_a2a_app PRIVATE a2a::client a2a::server a2a::core)
 ```
 
-Configure that downstream project with `CMAKE_PREFIX_PATH` pointing at the install prefix:
+Configure that downstream project with `CMAKE_PREFIX_PATH` pointing at the SDK
+install prefix and any dependency prefixes outside normal search paths. If you
+built the SDK with vcpkg, use the same toolchain and triplets on the consumer's
+first configure. Build and install the same configuration on multi-config
+generators.
 
 ```bash
 cmake -S path/to/app -B build-app \
@@ -123,7 +135,9 @@ cmake --build build-app --parallel
 
 ## FetchContent consumer
 
-For application projects that prefer source integration, use CMake `FetchContent` and pin `GIT_TAG` to a release tag or reviewed commit:
+Source integration uses CMake `FetchContent`. This example selects the untagged
+candidate branch. Replace `GIT_TAG` with a full reviewed commit for reproducible
+builds, or a published release tag:
 
 ```cmake
 include(FetchContent)
@@ -131,12 +145,11 @@ include(FetchContent)
 set(A2A_ENABLE_TESTING OFF CACHE BOOL "" FORCE)
 set(A2A_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(A2A_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
-set(A2A_ENABLE_POSTGRES_STORE OFF CACHE BOOL "" FORCE)
 
 FetchContent_Declare(
   a2a_cpp
   GIT_REPOSITORY https://github.com/MisterVVP/a2a-cpp.git
-  GIT_TAG v0.5.2
+  GIT_TAG release/v0.6.0
 )
 FetchContent_MakeAvailable(a2a_cpp)
 
@@ -152,11 +165,16 @@ Common exported targets include:
 - `a2a::core` for shared core types and utilities.
 - `a2a::client` for client APIs.
 - `a2a::server` for server APIs.
-- `a2a::http` for HTTP support internals used by higher-level targets.
+- `a2a::http` for the HTTP client support used by higher-level targets.
 - `a2a::proto_generated` for generated protobuf bindings.
+- `a2a::asio` when the coroutine server runtime is enabled.
 - `a2a::store_postgres` when PostgreSQL store support is enabled.
+- `a2a::signing` when Agent Card signing is enabled.
 
 Most applications should link the smallest set they use. The examples link `a2a::client`, `a2a::server`, and `a2a::core` for a combined client/server sample.
+The installed configuration exposes `A2A_CPP_HAS_ASIO`,
+`A2A_CPP_HAS_POSTGRES_STORE`, `A2A_CPP_HAS_AGENT_CARD_SIGNING`, and
+`A2A_CPP_HAS_LIBCURL`. Optional features are selected when building the SDK.
 
 ## Build the curated examples
 
@@ -181,3 +199,13 @@ rm -rf build-example-hello_agent
 - Linux CI configures with CMake and validates build, tests, examples, clang-format, clang-tidy, coverage, and selected sanitizer/interop flows.
 - macOS CI builds with Homebrew-provided dependencies and Ninja, then runs all registered CTest tests, including available Python-backed checks.
 - Windows CI and local Windows builds use vcpkg manifest dependencies and the Visual Studio 2022 generator. CI runs all registered C++ tests and the applicable Python-backed checks; three POSIX/compilation-database-dependent script tests are excluded with reasons documented in the workflow. See [vcpkg](vcpkg.md) for the helper script, manifest, triplet, and overlay details.
+
+## SDK v0.6.0 candidate builds
+
+SDK v0.6.0 targets A2A protocol 1.0 (v1.0.1 specification).
+For candidate validation, use your reviewed checkout with
+`FETCHCONTENT_SOURCE_DIR_A2A_CPP`, or pin a full reviewed candidate commit.
+Do not require the `v0.6.0` tag before it is published. See
+[async consumer setup](consumers.md#async-consumers-sdk-v060) for both installation
+paths, Boost setup and the event HTTP example. PostgreSQL store I/O remains
+synchronous even when coroutine execution is enabled.

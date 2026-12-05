@@ -5,7 +5,9 @@
 1. **Manifest dependency mode** for building this repository with vcpkg-supplied third-party dependencies.
 2. **Overlay port mode** for consuming `a2a-cpp` itself as a vcpkg package before it is available from a public registry.
 
-The repository root `vcpkg.json` pins the dependency baseline and declares the SDK's third-party dependencies: protobuf, gRPC, and curl.
+The repository root `vcpkg.json` declares protobuf, gRPC, curl, and simdjson.
+The root manifest and the installed-consumer example use the same registry
+baseline. Both select simdjson 3.12.3 through a manifest override.
 
 ## Prerequisites
 
@@ -121,9 +123,12 @@ The repository includes an overlay port at `vcpkg-overlay-ports/a2a-cpp`. A down
 ```json
 {
   "name": "my-a2a-app",
-  "version-string": "0.5.2",
+  "version-string": "0.6.0",
   "dependencies": [
     "a2a-cpp"
+  ],
+  "overrides": [
+    { "name": "simdjson", "version": "3.12.3" }
   ]
 }
 ```
@@ -134,7 +139,7 @@ The repository includes an overlay port at `vcpkg-overlay-ports/a2a-cpp`. A down
 {
   "default-registry": {
     "kind": "builtin",
-    "baseline": "3426db05b996481ca31e95fff3734cf23e0f51bc"
+    "baseline": "664933b8d385dfc01f4e0cdff4c7c74e71f6a740"
   },
   "overlay-ports": [
     "path/to/a2a-cpp/vcpkg-overlay-ports"
@@ -145,20 +150,51 @@ The repository includes an overlay port at `vcpkg-overlay-ports/a2a-cpp`. A down
 Then configure the application with the vcpkg toolchain file on the first CMake configure and use the installed CMake package:
 
 ```cmake
-find_package(a2a_cpp CONFIG REQUIRED)
+find_package(a2a_cpp 0.6.0 EXACT CONFIG REQUIRED)
 target_link_libraries(my_a2a_app PRIVATE a2a::client a2a::server a2a::core)
 ```
 
 A complete example is available in `examples/installed_package_consumer/`.
+The overlay builds static SDK libraries. On Windows, select a static-library
+triplet such as `x64-windows-static-md`.
 
-## Enable PostgreSQL store support
+The overlay fetches SDK sources from reviewed release commit
+`2f9f06f74a8421f366d9ef8c2fba95c0ed572f38`. It can build the candidate before
+the release tag is published. To test changes in your local SDK sources, use
+[CMake installation](cmake.md#install-as-a-cmake-package).
+
+## Enable optional features
+
+| Feature | SDK build option | Exported target |
+| --- | --- | --- |
+| `asio` | `A2A_ENABLE_ASIO` | `a2a::asio` |
+| `postgres-store` | `A2A_ENABLE_POSTGRES_STORE` | `a2a::store_postgres` |
+| `signing` | `A2A_ENABLE_SIGNING` | `a2a::signing` |
+
+The overlay maps each requested feature to the corresponding build option.
+Select one feature or combine them in the downstream dependency, for example
+`{"name": "a2a-cpp", "features": ["asio", "postgres-store", "signing"]}`.
+
+In a source build using the root manifest, set both the manifest features and
+the SDK build options on the first configure. For example, add
+`-DVCPKG_MANIFEST_FEATURES="asio;postgres-store;signing"` and enable the three
+corresponding options shown above.
+
+### Enable the optional async server runtime
+
+The `asio` feature installs Boost.Asio 1.92.0+ for the coroutine server,
+native callback gRPC, and event-driven HTTP/SSE listener. Async unary clients
+need only `a2a::client`. See [consumer examples](consumers.md) and the
+[async guides](../server/asio-coroutines.md).
+
+### Enable PostgreSQL store support
 
 The overlay port exposes a `postgres-store` feature. Enable it in manifest mode when your application needs PostgreSQL-backed stores:
 
 ```json
 {
   "name": "my-a2a-app",
-  "version-string": "0.5.2",
+  "version-string": "0.6.0",
   "dependencies": [
     {
       "name": "a2a-cpp",
@@ -168,7 +204,8 @@ The overlay port exposes a `postgres-store` feature. Enable it in manifest mode 
 }
 ```
 
-When the feature is enabled, link the additional target where needed:
+PostgreSQL uses synchronous libpq I/O with either execution mode. Link the
+additional target where needed:
 
 ```cmake
 target_link_libraries(my_a2a_app PRIVATE a2a::store_postgres)

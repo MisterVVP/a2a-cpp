@@ -1,7 +1,10 @@
 # Installation and Build
 
-This page describes the current development build toward `v0.6.0`. In stable
+This page describes the SDK `v0.6.0` release candidate. In stable
 `v0.5.2`, simdjson is required only when signing is enabled.
+
+Check out `release/v0.6.0` or the full reviewed candidate commit before following
+the source-build instructions. The candidate does not require a `v0.6.0` tag.
 
 ## Choose an integration method
 
@@ -20,7 +23,8 @@ Install these tools before configuring the repository:
 - A C++20 compiler: GCC, Clang, AppleClang, or Visual Studio 2022.
 - Protobuf with `protoc`.
 - simdjson 3.0 or newer (required even with signing disabled).
-- gRPC C++ with `grpc_cpp_plugin`.
+- gRPC C++ with `grpc_cpp_plugin`. Windows requires gRPC 1.38 or newer;
+  earlier versions cannot drive native client streaming callbacks on Windows.
 - libcurl when using the built-in HTTP, JSON-RPC, or SSE clients.
 - `clang-format` and `clang-tidy` for contributor validation.
 - Optional: Doxygen for API reference generation.
@@ -80,7 +84,9 @@ The script first checks `VCPKG_ROOT`, then searches for `vcpkg.exe` or `vcpkg` o
 
 Override `VCPKG_ROOT`, `VCPKG_TARGET_TRIPLET`, or `VCPKG_HOST_TRIPLET` before running the script when needed. Keep the resolved `VCPKG_ROOT` value for the CMake configuration step below; do not reset it to `$HOME/vcpkg` when the script found vcpkg elsewhere.
 
-The root manifest does not install PostgreSQL client libraries. For PostgreSQL-enabled Windows builds, use a vcpkg manifest that includes `libpq`, or consume the SDK through the repository overlay port with its `postgres-store` feature. See [Build with vcpkg](../build/vcpkg.md#enable-postgresql-store-support).
+For PostgreSQL-enabled Windows builds, select the root manifest's
+`postgres-store` feature and enable `A2A_ENABLE_POSTGRES_STORE`, or select the
+overlay port's `postgres-store` feature. See [Build with vcpkg](../build/vcpkg.md#enable-optional-features).
 
 ## Configure from source
 
@@ -178,3 +184,15 @@ For documentation-only mdBook changes, build the book:
 ```bash
 mdbook build book
 ```
+
+## Optional async server package
+
+The SDK v0.6.0 candidate keeps synchronous builds as the default. Async unary
+clients are in `a2a::client`. Coroutine execution, native async gRPC, and the
+event-driven HTTP/SSE server additionally require Boost 1.92.0+,
+`-DA2A_ENABLE_ASIO=ON`, and linking `a2a::asio`.
+
+With vcpkg, select `a2a-cpp[asio]` or `a2a-cpp[asio,postgres-store]` from the
+repository overlay. See [async consumers](../build/consumers.md#async-consumers-sdk-v060)
+and the [coroutine guide](../server/asio-coroutines.md) for dependency and
+standard-library requirements. PostgreSQL I/O remains synchronous.

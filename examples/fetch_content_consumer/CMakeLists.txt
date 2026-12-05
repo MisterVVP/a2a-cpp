@@ -9,13 +9,12 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 include(FetchContent)
 
 set(A2A_CPP_GIT_REPOSITORY "https://github.com/MisterVVP/a2a-cpp.git" CACHE STRING "a2a-cpp Git repository")
-set(A2A_CPP_GIT_TAG "main" CACHE STRING "a2a-cpp Git tag, branch, or commit")
+set(A2A_CPP_GIT_TAG "release/v0.6.0" CACHE STRING "a2a-cpp Git tag, branch, or commit")
 set(A2A_EXAMPLE_APP "hello_agent" CACHE STRING "Example app to build")
 
 set(A2A_ENABLE_TESTING OFF CACHE BOOL "" FORCE)
 set(A2A_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(A2A_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
-set(A2A_ENABLE_POSTGRES_STORE OFF CACHE BOOL "" FORCE)
 
 FetchContent_Declare(
   a2a_cpp
@@ -32,3 +31,14 @@ endif()
 
 add_executable(a2a_example "${A2A_EXAMPLE_APP_SOURCE}")
 target_link_libraries(a2a_example PRIVATE a2a::client a2a::server a2a::core)
+
+if(A2A_EXAMPLE_APP STREQUAL "asio_executor" OR A2A_EXAMPLE_APP STREQUAL "blocking_executor" OR A2A_EXAMPLE_APP STREQUAL "event_http_server")
+  if(NOT TARGET a2a::asio)
+    message(FATAL_ERROR "This coroutine example requires an SDK built with A2A_ENABLE_ASIO=ON")
+  endif()
+  target_link_libraries(a2a_example PRIVATE a2a::asio)
+endif()
+
+if(A2A_EXAMPLE_APP STREQUAL "async_grpc_server" AND TARGET a2a::asio)
+  target_link_libraries(a2a_example PRIVATE a2a::asio)
+endif()

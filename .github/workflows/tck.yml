@@ -11,7 +11,8 @@ on:
 
 env:
   TCK_REPO: a2aproject/a2a-tck
-  TCK_REF: 1.0.0.alpha3
+  TCK_REF: main
+  TCK_TRANSPORTS: grpc,jsonrpc,http_json
   TCK_WORKDIR: tck-repo
   TCK_REPORT_DIR: tck-artifacts/reports
   TCK_LOG_DIR: tck-artifacts/logs
@@ -20,6 +21,7 @@ env:
   A2A_TCK_REQUIRED_EXTENSIONS: urn:a2a:tck:required-extension
   A2A_TCK_POSTGRES_DSN: postgresql://a2a:a2a@127.0.0.1:5432/a2a
   A2A_TCK_POSTGRES_SCHEMA: tck_postgres
+  A2A_TCK_POSTGRES_POOL_SIZE: "64"
 
 jobs:
   mandatory-conformance:
@@ -65,6 +67,11 @@ jobs:
           ref: ${{ env.TCK_REF }}
           path: ${{ env.TCK_WORKDIR }}
 
+      - name: Set up upstream TCK Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.15'
+
       - name: Start deterministic SUT with in-memory store
         env:
           A2A_TCK_STORE_BACKEND: inmemory
@@ -77,8 +84,6 @@ jobs:
         env:
           TCK_SUT_ENDPOINT: ${{ env.SUT_HOST }}:${{ env.SUT_PORT }}
           TCK_SUT_URL: http://${{ env.SUT_HOST }}:${{ env.SUT_PORT }}
-          TCK_RUN_CMD: ${{ vars.TCK_RUN_CMD }}
-          TCK_TRANSPORTS: grpc,jsonrpc,http_json
           TCK_REPORT_DIR: tck-artifacts/reports/inmemory
           TCK_LOG_DIR: tck-artifacts/logs/inmemory
         run: ./scripts/run_tck_mandatory.sh
@@ -100,7 +105,6 @@ jobs:
       - name: Start deterministic SUT with PostgreSQL store
         env:
           A2A_TCK_STORE_BACKEND: postgres
-          A2A_TCK_POSTGRES_POOL_SIZE: "64"
           SUT_LOG_FILE: build-tck/tck-sut-postgres.log
         run: ./scripts/run_tck_sut.sh
 
@@ -110,8 +114,6 @@ jobs:
         env:
           TCK_SUT_ENDPOINT: ${{ env.SUT_HOST }}:${{ env.SUT_PORT }}
           TCK_SUT_URL: http://${{ env.SUT_HOST }}:${{ env.SUT_PORT }}
-          TCK_RUN_CMD: ${{ vars.TCK_RUN_CMD }}
-          TCK_TRANSPORTS: grpc,jsonrpc,http_json
           TCK_REPORT_DIR: tck-artifacts/reports/postgres
           TCK_LOG_DIR: tck-artifacts/logs/postgres
         run: ./scripts/run_tck_mandatory.sh
@@ -129,6 +131,50 @@ jobs:
       - name: Stop deterministic PostgreSQL SUT
         if: always()
         run: ./scripts/stop_tck_sut.sh
+
+      - name: Install pinned Boost for coroutine TCK
+        run: >-
+          cmake -DA2A_BOOST_INSTALL_PREFIX=${{ runner.temp }}/a2a-boost
+          -P cmake/InstallBoost.cmake
+
+      - name: Run unified coroutine unary and streaming TCK across stores
+        id: tck_async
+        continue-on-error: true
+        env:
+          SUT_TARGET: tck_async_sut
+          CMAKE_PREFIX_PATH: ${{ runner.temp }}/a2a-boost
+          A2A_TCK_TRANSPORTS: ${{ env.TCK_TRANSPORTS }}
+          A2A_TCK_POSTGRES_SCHEMA: tck_async_postgres
+          TCK_SUT_ENDPOINT: ${{ env.SUT_HOST }}:${{ env.SUT_PORT }}
+          TCK_SUT_URL: http://${{ env.SUT_HOST }}:${{ env.SUT_PORT }}
+        run: |
+          trap './scripts/stop_tck_sut.sh' EXIT
+          failed=0
+          for backend in inmemory postgres; do
+            export A2A_TCK_STORE_BACKEND="${backend}"
+            export SUT_LOG_FILE="build-tck/tck-sut-async-${backend}.log"
+            export TCK_REPORT_DIR="tck-artifacts/reports/async-${backend}"
+            export TCK_LOG_DIR="tck-artifacts/logs/async-${backend}"
+            if ./scripts/run_tck_sut.sh; then
+              ./scripts/run_tck_mandatory.sh || failed=1
+            else
+              failed=1
+            fi
+            ./scripts/stop_tck_sut.sh || failed=1
+          done
+          exit "${failed}"
+
+      - name: Summarize async TCK report gaps
+        if: always()
+        run: |
+          for backend in inmemory postgres; do
+            report="tck-artifacts/reports/async-${backend}/compatibility.json"
+            if [[ -f "${report}" ]]; then
+              python3 scripts/summarize_tck_report.py "${report}"
+            else
+              echo "No async ${backend} compatibility report was generated."
+            fi
+          done
 
       - name: Capture runner diagnostics
         if: always()
@@ -149,6 +195,7 @@ jobs:
             ${{ env.TCK_LOG_DIR }}
             build-tck/tck-sut-inmemory.log
             build-tck/tck-sut-postgres.log
+            build-tck/tck-sut-async-*.log
           if-no-files-found: warn
 
       - name: Verify mandatory TCK results and reports
@@ -156,6 +203,7 @@ jobs:
         env:
           INMEMORY_TCK_OUTCOME: ${{ steps.tck_inmemory.outcome }}
           POSTGRES_TCK_OUTCOME: ${{ steps.tck_postgres.outcome }}
+          ASYNC_TCK_OUTCOME: ${{ steps.tck_async.outcome }}
         run: |
           failed=0
           if [[ "${INMEMORY_TCK_OUTCOME}" != "success" ]]; then
@@ -166,7 +214,11 @@ jobs:
             echo "PostgreSQL mandatory TCK outcome: ${POSTGRES_TCK_OUTCOME}"
             failed=1
           fi
-          for backend in inmemory postgres; do
+          if [[ "${ASYNC_TCK_OUTCOME}" != "success" ]]; then
+            echo "Unified async TCK outcome: ${ASYNC_TCK_OUTCOME}"
+            failed=1
+          fi
+          for backend in inmemory postgres async-inmemory async-postgres; do
             report="tck-artifacts/reports/${backend}/compatibility.json"
             if [[ ! -f "${report}" ]]; then
               echo "Missing required TCK report: ${report}"

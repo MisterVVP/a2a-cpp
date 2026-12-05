@@ -3,6 +3,8 @@
 
 #include "json.h"
 
+#include <algorithm>
+#include <array>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -13,6 +15,30 @@ thread_local std::unique_ptr<simdjson::dom::parser> cached_parser;
 thread_local std::unique_ptr<simdjson::ondemand::parser> cached_cursor;
 constexpr std::string_view kJsonSizeError = "JSON input exceeds the 64 MiB limit";
 constexpr std::string_view kDuplicateEnvelopeMember = "JSON object contains duplicate envelope members";
+constexpr std::size_t kInlineMemberCount = 8;
+
+bool HasDuplicateMembers(simdjson::dom::object object) {
+  if (object.size() <= kInlineMemberCount) {
+    std::array<std::string_view, kInlineMemberCount> names;
+    auto* end = names.data();
+    for (const auto member : object) {
+      if (std::find(names.data(), end, member.key) != end) {
+        return true;
+      }
+      *end++ = member.key;
+    }
+    return false;
+  }
+
+  std::unordered_set<std::string_view> names;
+  for (const auto member : object) {
+    if (!names.insert(member.key).second) {
+      return true;
+    }
+  }
+  return false;
+}
+
 }  // namespace
 
 JsonDocument::JsonDocument() : parser_(std::move(cached_parser)) {
@@ -52,11 +78,8 @@ Result<void> JsonDocument::ParseObject(std::string_view input) {
   if (error != simdjson::SUCCESS) {
     return Error::Serialization(simdjson::error_message(error));
   }
-  std::unordered_set<std::string_view> names;
-  for (const auto member : object) {
-    if (!names.insert(member.key).second) {
-      return Error::Serialization(std::string(kDuplicateEnvelopeMember));
-    }
+  if (HasDuplicateMembers(object)) {
+    return Error::Serialization(std::string(kDuplicateEnvelopeMember));
   }
   return {};
 }
