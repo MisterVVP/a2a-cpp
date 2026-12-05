@@ -30,7 +30,7 @@ transport, workload, server mode, and repetition gets a fresh SUT. Use
 `--transports`, `--scenarios`, `--concurrency`, and `--repetitions` to select a
 smaller matrix from the 144 default coordinates.
 The CI job runs `--profile ci` to combine the baseline, sustained, task-creation,
-and C2048 workloads in one summary and one set of JSON and CSV results. Each row
+and C1024/C2048 workloads in one summary and one set of JSON and CSV results. Each row
 identifies its workload, so comparisons use matching measurement settings. The
 `perf-artifacts-normal` artifact also includes SUT logs grouped by workload.
 
@@ -63,8 +63,9 @@ slot. All limits are capped at 65,536. HTTP connection caps apply to sockets.
 For gRPC, the client multiplexes RPCs over independent channels. The driver
 assigns up to `--client-shard-size` lanes (64 by default) to each SDK client.
 Finite HTTP streams use two measurement coordinators when concurrency permits.
-They share a measurement window and use disjoint request lanes. Set
-`--client-coordinators` to compare against one coordinator. Linux results
+gRPC `GetTask_ExistingTask` uses two at C1024 and above. Coordinators share a
+measurement window and use disjoint request lanes. Set `--client-coordinators`
+to compare counts on the same client CPU allocation. Linux results
 include total coordinator CPU time and the busiest coordinator's CPU time.
 
 The runner raises the soft descriptor limit to twice the expected socket count
@@ -86,7 +87,7 @@ A row is incomplete when mean outstanding work falls below 90% of the target
 or mean established subscriptions fall below 90% for the subscription workload.
 For unary and finite streams, a throughput plateau and rising p95 across
 adjacent healthy coordinates can signal saturation. Process CPU utilization
-helps attribute possible saturation to the server or client.
+can flag client and server saturation in the same coordinate.
 
 Every selected coordinate is retained in JSON, CSV, and Markdown, including
 startup failures, overloads, and incomplete measurements. An incomplete row

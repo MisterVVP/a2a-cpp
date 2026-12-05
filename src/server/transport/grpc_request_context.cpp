@@ -27,10 +27,11 @@ core::Result<ValidatedGrpcRequest> BuildGrpcRequestContext(const ::grpc::ServerC
   RequestContext request_context;
   request_context.remote_address = context.peer();
 
-  for (const auto& [key_ref, value_ref] : context.client_metadata()) {
-    const std::string key(key_ref.data(), key_ref.length());
-    const std::string value(value_ref.data(), value_ref.length());
-    request_context.client_headers[key] = value;
+  const auto& metadata = context.client_metadata();
+  request_context.client_headers.reserve(metadata.size());
+  for (const auto& [key, value] : metadata) {
+    request_context.client_headers.insert_or_assign(std::string(key.data(), key.length()),
+                                                    std::string(value.data(), value.length()));
   }
   request_context.auth_metadata = ExtractAuthMetadata(request_context.client_headers);
   const auto version = VersionHeaderValidator{}.Validate(request_context.client_headers);
@@ -39,11 +40,11 @@ core::Result<ValidatedGrpcRequest> BuildGrpcRequestContext(const ::grpc::ServerC
   }
   request_context.protocol_version = core::Version::kProtocolVersion;
 
-  const auto extensions = extensions_validator.Validate(request_context.client_headers);
+  auto extensions = extensions_validator.Validate(request_context.client_headers);
   if (!extensions.ok()) {
     return extensions.error().WithTransport(std::string(GrpcServerTransport::kTransportName));
   }
   return ValidatedGrpcRequest{.request_context = std::move(request_context),
-                              .activated_extensions = extensions.value()};
+                              .activated_extensions = std::move(extensions.value())};
 }
 }  // namespace a2a::server

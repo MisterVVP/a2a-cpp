@@ -8,7 +8,6 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <future>
 #include <limits>
 #include <memory>
@@ -106,46 +105,65 @@ struct ClientConcurrency final {
 
 class NoticeQueue final {
  public:
-  NoticeQueue(std::shared_ptr<ClientConcurrency> counts, Time deadline, bool subscription)
-      : counts_(std::move(counts)), deadline_(deadline), subscription_(subscription) {}
+  NoticeQueue(std::shared_ptr<ClientConcurrency> counts, Time deadline, bool subscription, std::size_t lanes)
+      : counts_(std::move(counts)), deadline_(deadline), subscription_(subscription) {
+    pending_.reserve(lanes);
+    batch_.reserve(lanes);
+  }
 
   void Begin() { counts_->outstanding.Add(); }
 
   void Push(Notice notice) {
-    std::lock_guard lock(mutex_);
-    if (notice.kind == NoticeKind::kFirstEvent && notice.time < deadline_) {
-      counts_->established.Add();
-    }
-    if (notice.kind == NoticeKind::kComplete) {
-      counts_->outstanding.Remove();
-      if (notice.first_event < deadline_ && notice.first_event != Time::min() && subscription_) {
-        counts_->established.Remove();
+    bool wake = false;
+    {
+      std::lock_guard lock(mutex_);
+      if (notice.kind == NoticeKind::kFirstEvent && notice.time < deadline_) {
+        counts_->established.Add();
       }
+      if (notice.kind == NoticeKind::kComplete) {
+        counts_->outstanding.Remove();
+        if (notice.first_event < deadline_ && notice.first_event != Time::min() && subscription_) {
+          counts_->established.Remove();
+        }
+      }
+      wake = pending_.empty();
+      pending_.push_back(std::move(notice));
     }
-    queue_.push_back(std::move(notice));
-    ready_.notify_one();
+    if (wake) {
+      ready_.notify_one();
+    }
   }
 
   std::optional<Notice> Next(Time deadline) {
-    std::unique_lock lock(mutex_);
-    const auto pending = [this] { return !queue_.empty(); };
-    if (deadline == Time::max()) {
-      ready_.wait(lock, pending);
-    } else if (!ready_.wait_until(lock, deadline, pending)) {
+    if (next_ == batch_.size() && !WaitForBatch(deadline)) {
       return std::nullopt;
     }
-    auto notice = std::move(queue_.front());
-    queue_.pop_front();
-    return notice;
+    return std::move(batch_[next_++]);
   }
 
  private:
+  bool WaitForBatch(Time deadline) {
+    batch_.clear();
+    next_ = 0;
+    std::unique_lock lock(mutex_);
+    const auto pending = [this] { return !pending_.empty(); };
+    if (deadline == Time::max()) {
+      ready_.wait(lock, pending);
+    } else if (!ready_.wait_until(lock, deadline, pending)) {
+      return false;
+    }
+    batch_.swap(pending_);
+    return true;
+  }
+
   const std::shared_ptr<ClientConcurrency> counts_;
   const Time deadline_;
   const bool subscription_;
   std::mutex mutex_;
   std::condition_variable ready_;
-  std::deque<Notice> queue_;
+  std::vector<Notice> pending_;
+  std::vector<Notice> batch_;
+  std::size_t next_ = 0;
 };
 
 double ThreadCpuSeconds() {
@@ -245,7 +263,8 @@ class Measurement final {
         subscription_(options.scenario == kScenarioLongLivedSubscription),
         deadline_(deadline),
         coordinator_(coordinator),
-        queue_(std::make_shared<NoticeQueue>(counts, deadline, subscription_)),
+        queue_(std::make_shared<NoticeQueue>(counts, deadline, subscription_,
+                                             static_cast<std::size_t>(options.concurrency))),
         lanes_(static_cast<std::size_t>(options.concurrency)) {
     message_prefix_.append(std::to_string(coordinator_));
     request_.set_id(std::string(options.task_id));
@@ -258,7 +277,7 @@ class Measurement final {
     }
     while (active_ > 0) {
       const auto expiry = holds_.empty() ? Time::max() : holds_.top().expires;
-      if (expiry <= Clock::now()) {
+      if (expiry != Time::max() && expiry <= Clock::now()) {
         CancelHeld();
       } else if (auto notice = queue_->Next(expiry)) {
         Process(*notice);
