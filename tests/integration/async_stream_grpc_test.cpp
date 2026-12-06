@@ -229,6 +229,20 @@ TEST(AsyncStreamGrpc, CancelsSlowReaderWhileLargeWriteIsOutstanding) {
   }
   EXPECT_EQ(after->count, 1);
 }
+::grpc::Status ShutdownAndFinishSlowStream(NativeStreamServer& server, NativeStream& call) {
+  server.Shutdown();
+  auto stopped = std::async(std::launch::async, [&server] { server.DrainHost(); });
+  const bool drained = stopped.wait_for(kCoroutineWait) == std::future_status::ready;
+  if (!drained) {
+    call.context.TryCancel();
+  }
+  while (call.Read()) {
+  }
+  const auto status = call.Finish();
+  stopped.get();
+  EXPECT_TRUE(drained);
+  return status;
+}
 TEST(AsyncStreamGrpc, ShutdownReleasesSlowBatchWithoutAcknowledgingIt) {
   constexpr std::size_t kLargeBatchEventBytes = 1024UL * 1024UL;
   NativeStreamServer server;
@@ -244,17 +258,7 @@ TEST(AsyncStreamGrpc, ShutdownReleasesSlowBatchWithoutAcknowledgingIt) {
   ASSERT_TRUE(call.Read());
   ASSERT_TRUE(call.Read());
   ASSERT_EQ(server.application->acknowledged, 0U);
-  server.Shutdown();
-  auto stopped = std::async(std::launch::async, [&server] { server.DrainHost(); });
-  const bool drained = stopped.wait_for(kCoroutineWait) == std::future_status::ready;
-  if (!drained) {
-    call.context.TryCancel();
-  }
-  while (call.Read()) {
-  }
-  const auto status = call.Finish();
-  stopped.get();
-  EXPECT_TRUE(drained);
+  const auto status = ShutdownAndFinishSlowStream(server, call);
   EXPECT_TRUE(status.error_code() == ::grpc::StatusCode::CANCELLED ||
               status.error_code() == ::grpc::StatusCode::UNAVAILABLE)
       << status.error_code() << ' ' << status.error_message();
