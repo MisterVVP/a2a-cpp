@@ -23,14 +23,14 @@
 
 namespace {
 
-constexpr char kVersionHeaderName[] = "A2A-Version";
-constexpr char kExtensionsHeaderName[] = "A2A-Extensions";
-constexpr char kGetMethod[] = "GET";
-constexpr char kPostMethod[] = "POST";
-constexpr char kTextPlainContentType[] = "text/plain";
+constexpr const char* kVersionHeaderName = "A2A-Version";
+constexpr const char* kExtensionsHeaderName = "A2A-Extensions";
+constexpr const char* kGetMethod = "GET";
+constexpr const char* kPostMethod = "POST";
+constexpr const char* kTextPlainContentType = "text/plain";
 
-constexpr char kErrorField[] = "error";
-constexpr char kStatusField[] = "status";
+constexpr const char* kErrorField = "error";
+constexpr const char* kStatusField = "status";
 
 constexpr std::time_t kAgentCardLastModifiedUnix = 1704067200;
 constexpr std::string_view kRequiredExtension = "urn:a2a:tck:required-extension";

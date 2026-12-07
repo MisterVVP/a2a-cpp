@@ -21,7 +21,6 @@ using detail::NotifyAfter;
 template <typename T>
 core::Completion<T> InterceptCompletion(std::string_view operation, CallOptions options, Interceptors interceptors,
                                         core::Completion<T> callback) {
-  // Snapshot ownership lets callbacks and AfterCall safely outlive the client.
   return [operation, options = std::move(options), interceptors = std::move(interceptors),
           callback = std::move(callback)](core::Result<T> result) mutable {
     const ClientCallContext context{.operation = operation, .options = &options};

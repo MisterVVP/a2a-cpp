@@ -20,15 +20,15 @@
 
 namespace {
 
-constexpr char kGetMethod[] = "GET";
-constexpr char kPostMethod[] = "POST";
-constexpr char kDeleteMethod[] = "DELETE";
-constexpr char kTaskNotFoundSymbol[] = "TASK_NOT_FOUND";
-constexpr char kPushNotSupportedSymbol[] = "PUSH_NOTIFICATION_NOT_SUPPORTED";
-constexpr char kAgentRoleName[] = "ROLE_AGENT";
-constexpr char kEventStreamContentType[] = "text/event-stream";
+constexpr const char* kGetMethod = "GET";
+constexpr const char* kPostMethod = "POST";
+constexpr const char* kDeleteMethod = "DELETE";
+constexpr const char* kTaskNotFoundSymbol = "TASK_NOT_FOUND";
+constexpr const char* kPushNotSupportedSymbol = "PUSH_NOTIFICATION_NOT_SUPPORTED";
+constexpr std::string_view kAgentRoleName = "ROLE_AGENT";
+constexpr std::string_view kEventStreamContentType = "text/event-stream";
 
-constexpr char kBasicSendMessageJson[] =
+constexpr std::string_view kBasicSendMessageJson =
     R"({"message":{"messageId":"msg-1","role":"ROLE_USER","parts":[{"text":"hello"}]}})";
 
 constexpr std::string_view kSubscribedTaskId = "task-77";

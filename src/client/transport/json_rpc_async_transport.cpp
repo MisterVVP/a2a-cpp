@@ -105,7 +105,8 @@ class JsonRpcAsyncTransport final : public AsyncClientTransport {
     completion.RegisterCancellation([handle = std::move(started.value())] { handle.Cancel(); });
   }
 
-  core::Result<HttpRequest> BuildUnaryRequest(std::string request_body, const CallOptions& options) const {
+  [[nodiscard]] core::Result<HttpRequest> BuildUnaryRequest(std::string request_body,
+                                                            const CallOptions& options) const {
     return json_rpc_internal::BuildUnaryRequest(resolved_interface_, default_timeout_, std::move(request_body),
                                                 options);
   }

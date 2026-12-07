@@ -189,7 +189,8 @@ class ProtocolVersionIntegrationTest : public testing::TestWithParam<Binding> {
       server_->Shutdown();
     }
   }
-  a2a::core::Result<a2a::client::HttpClientResponse> Handle(const a2a::client::HttpRequest& request) const {
+  [[nodiscard]] a2a::core::Result<a2a::client::HttpClientResponse> Handle(
+      const a2a::client::HttpRequest& request) const {
     const auto aliases = std::ranges::count_if(request.headers, [](const auto& header) {
       return a2a::core::strings::EqualsAsciiCaseInsensitive(header.first, a2a::core::Version::kHeaderName);
     });

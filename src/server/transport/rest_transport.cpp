@@ -34,18 +34,18 @@
 namespace a2a::server {
 namespace {
 
-constexpr char kEmptyStreamingWriteMessage[] = "Transport write returned zero bytes while streaming SSE";
-constexpr char kMissingStreamSessionMessage[] = "Streaming response session is missing";
-constexpr char kMissingSubscriptionSessionMessage[] = "Subscription response session is missing";
-constexpr char kUnexpectedExtendedCardDispatch[] = "Extended agent card is handled by the server transport";
-constexpr char kUnsupportedDispatchMessage[] = "Unsupported dispatcher operation";
-constexpr char kInvalidListTasksParametersMessage[] = "ListTasks request parameters are invalid";
-constexpr char kTrueQueryValue[] = "true";
-constexpr char kTaskResourcePattern[] = "/tasks/{id}";
-constexpr char kTaskCancelPattern[] = "/tasks/{id}:cancel";
-constexpr char kPushConfigCollectionPattern[] = "/tasks/{task_id}/pushNotificationConfigs";
-constexpr char kPushConfigResourcePattern[] = "/tasks/{task_id}/pushNotificationConfigs/{id}";
-constexpr char kErrorSerializationFailureBody[] =
+constexpr const char* kEmptyStreamingWriteMessage = "Transport write returned zero bytes while streaming SSE";
+constexpr const char* kMissingStreamSessionMessage = "Streaming response session is missing";
+constexpr const char* kMissingSubscriptionSessionMessage = "Subscription response session is missing";
+constexpr const char* kUnexpectedExtendedCardDispatch = "Extended agent card is handled by the server transport";
+constexpr const char* kUnsupportedDispatchMessage = "Unsupported dispatcher operation";
+constexpr const char* kInvalidListTasksParametersMessage = "ListTasks request parameters are invalid";
+constexpr std::string_view kTrueQueryValue = "true";
+constexpr std::string_view kTaskResourcePattern = "/tasks/{id}";
+constexpr std::string_view kTaskCancelPattern = "/tasks/{id}:cancel";
+constexpr std::string_view kPushConfigCollectionPattern = "/tasks/{task_id}/pushNotificationConfigs";
+constexpr std::string_view kPushConfigResourcePattern = "/tasks/{task_id}/pushNotificationConfigs/{id}";
+constexpr std::string_view kErrorSerializationFailureBody =
     R"({"error":{"code":500,"status":"INTERNAL","message":"Failed to serialize error"}})";
 
 template <std::size_t MessageSize>

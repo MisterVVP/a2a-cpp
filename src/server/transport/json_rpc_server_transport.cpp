@@ -43,37 +43,39 @@
 namespace a2a::server {
 namespace {
 
-constexpr char kInvalidPushConfigObject[] = "TaskPushNotificationConfig.pushNotificationConfig must be an object";
-constexpr char kInvalidPushConfigTaskId[] = "TaskPushNotificationConfig.taskId must be a string";
-constexpr char kInvalidPageSizeType[] = "ListTasksRequest.pageSize must be a number";
-constexpr char kInvalidPageSizeRange[] = "ListTasksRequest.pageSize must be an integer between 1 and 100";
-constexpr char kInvalidContextIdType[] = "ListTasksRequest.contextId must be a string";
-constexpr char kInvalidLegacyContextIdType[] = "ListTasksRequest.context_id must be a string";
-constexpr char kInvalidPageTokenType[] = "ListTasksRequest.pageToken must be a string";
-constexpr char kInvalidStatusType[] = "ListTasksRequest.status must be a string";
-constexpr char kInvalidStatusValue[] = "ListTasksRequest.status must be a valid TaskState value";
-constexpr char kInvalidTimestampType[] = "ListTasksRequest.statusTimestampAfter must be a string";
-constexpr char kInvalidTimestampValue[] = "ListTasksRequest.statusTimestampAfter must be an RFC3339 timestamp";
-constexpr char kInvalidHistoryLength[] = "ListTasksRequest.historyLength must be non-negative";
-constexpr char kInvalidIncludeArtifactsType[] = "ListTasksRequest.includeArtifacts must be a boolean";
-constexpr char kUnsupportedMethodMessage[] = "JSON-RPC method is not supported";
-constexpr char kUnexpectedPushDispatch[] =
+constexpr const char* kInvalidPushConfigObject = "TaskPushNotificationConfig.pushNotificationConfig must be an object";
+constexpr const char* kInvalidPushConfigTaskId = "TaskPushNotificationConfig.taskId must be a string";
+constexpr const char* kInvalidPageSizeType = "ListTasksRequest.pageSize must be a number";
+constexpr const char* kInvalidPageSizeRange = "ListTasksRequest.pageSize must be an integer between 1 and 100";
+constexpr const char* kInvalidContextIdType = "ListTasksRequest.contextId must be a string";
+constexpr const char* kInvalidLegacyContextIdType = "ListTasksRequest.context_id must be a string";
+constexpr const char* kInvalidPageTokenType = "ListTasksRequest.pageToken must be a string";
+constexpr const char* kInvalidStatusType = "ListTasksRequest.status must be a string";
+constexpr const char* kInvalidStatusValue = "ListTasksRequest.status must be a valid TaskState value";
+constexpr const char* kInvalidTimestampType = "ListTasksRequest.statusTimestampAfter must be a string";
+constexpr const char* kInvalidTimestampValue = "ListTasksRequest.statusTimestampAfter must be an RFC3339 timestamp";
+constexpr const char* kInvalidHistoryLength = "ListTasksRequest.historyLength must be non-negative";
+constexpr const char* kInvalidIncludeArtifactsType = "ListTasksRequest.includeArtifacts must be a boolean";
+constexpr const char* kUnsupportedMethodMessage = "JSON-RPC method is not supported";
+constexpr const char* kUnexpectedPushDispatch =
     "Push notification operations are handled before the generic JSON-RPC switch";
-constexpr char kUnexpectedExtendedCardDispatch[] = "GetExtendedAgentCard is handled before the generic JSON-RPC switch";
-constexpr char kUnsupportedDispatchMessage[] = "Unsupported JSON-RPC dispatcher operation";
-constexpr char kEmptyStreamingWriteMessage[] = "Transport write returned zero bytes while streaming JSON-RPC SSE";
-constexpr char kMissingStreamSessionMessage[] = "JSON-RPC streaming session is missing";
-constexpr char kMissingDispatcherMessage[] = "JSON-RPC server dispatcher is not configured";
-constexpr char kNoMatchingRouteMessage[] = "No matching JSON-RPC route";
-constexpr char kInvalidVersionMessage[] = "JSON-RPC request has invalid version";
-constexpr char kInvalidRequestIdMessage[] = "JSON-RPC request id must be a string, number, or null";
-constexpr char kInvalidMethodMessage[] = "JSON-RPC request method must be a non-empty string";
-constexpr char kInvalidParamsMessage[] = "JSON-RPC request params must be an object";
-constexpr char kExtendedCardPayloadMismatchMessage[] = "JSON-RPC GetExtendedAgentCard response payload type mismatch";
-constexpr char kStreamingSerializationMessage[] = "Streaming JSON-RPC responses must be serialized as SSE";
-constexpr char kResponseSerializationFailureBody[] =
+constexpr const char* kUnexpectedExtendedCardDispatch =
+    "GetExtendedAgentCard is handled before the generic JSON-RPC switch";
+constexpr const char* kUnsupportedDispatchMessage = "Unsupported JSON-RPC dispatcher operation";
+constexpr const char* kEmptyStreamingWriteMessage = "Transport write returned zero bytes while streaming JSON-RPC SSE";
+constexpr const char* kMissingStreamSessionMessage = "JSON-RPC streaming session is missing";
+constexpr const char* kMissingDispatcherMessage = "JSON-RPC server dispatcher is not configured";
+constexpr std::string_view kNoMatchingRouteMessage = "No matching JSON-RPC route";
+constexpr const char* kInvalidVersionMessage = "JSON-RPC request has invalid version";
+constexpr const char* kInvalidRequestIdMessage = "JSON-RPC request id must be a string, number, or null";
+constexpr const char* kInvalidMethodMessage = "JSON-RPC request method must be a non-empty string";
+constexpr const char* kInvalidParamsMessage = "JSON-RPC request params must be an object";
+constexpr const char* kExtendedCardPayloadMismatchMessage =
+    "JSON-RPC GetExtendedAgentCard response payload type mismatch";
+constexpr const char* kStreamingSerializationMessage = "Streaming JSON-RPC responses must be serialized as SSE";
+constexpr std::string_view kResponseSerializationFailureBody =
     R"({"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"Failed to serialize response"}})";
-constexpr char kErrorSerializationFailureBody[] =
+constexpr std::string_view kErrorSerializationFailureBody =
     R"({"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"Failed to serialize error"}})";
 
 template <std::size_t MessageSize>

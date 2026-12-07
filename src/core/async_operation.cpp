@@ -37,7 +37,6 @@ void InvokeCallback(const std::function<void()>& callback) noexcept {
   try {
     callback();
   } catch (...) {
-    // Contain application/cancellation exceptions while preserving cleanup.
     return;
   }
 }
@@ -88,7 +87,6 @@ class CompletionRuntime final : private NonCopyableOrMovable {
     try {
       operations_.emplace(operation.get(), deadline);
     } catch (...) {
-      // Rejected admission must not leave a timer that can deliver a callback.
       deadlines_.erase(deadline);
       throw;
     }

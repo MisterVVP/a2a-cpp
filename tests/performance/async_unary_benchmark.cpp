@@ -177,7 +177,6 @@ int main(int argc, char** argv) {
     return 1;
   }
   a2a::client::A2AClient client(MakeTransport(transport, argv[kEndpointArgument]));
-  // Warm the channel/cache equally before measuring either execution mode.
   a2a::client::CallOptions options;
   options.timeout = kWait;
   options.extensions = {kRequiredExtension};

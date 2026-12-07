@@ -409,9 +409,9 @@ void RunDeadlineCompletionRace(std::chrono::milliseconds reply_offset) {
     ASSERT_TRUE(after->Wait(kSingleCompletion));
     server.Shutdown();
     late_reply->Resolve(AsyncTask());  // OnDone has released the reactor and its response.
-  }  // Drain the Asio runtime before inspecting exactly-once counts.
+  }
   const auto outcome = execution->Outcome();
-  late_reply->Resolve(AsyncTask());  // Also harmless after dispatcher/service destruction.
+  late_reply->Resolve(AsyncTask());
   ExpectDeadlineRaceOutcome(status, outcome);
   ExpectDeadlineRaceFinalization(*after, *call, *execution, outcome);
 }
@@ -437,7 +437,7 @@ TEST(AsyncGrpcTest, ShutdownCompletesCallsWithoutWaitingForBackendAndRejectsAdmi
   late->Begin(server);
   EXPECT_EQ(late->Await().error_code(), ::grpc::StatusCode::UNAVAILABLE);
   server.Shutdown();
-  backend->Release();  // Saved executor replies are safe even after gRPC OnDone.
+  backend->Release();
 }
 TEST(AsyncGrpcTest, CancelVersusCompletionRaceStillRunsAfterOnce) {
   auto backend = std::make_shared<UnaryBackend>(true);

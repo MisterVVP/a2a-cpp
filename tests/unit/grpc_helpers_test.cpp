@@ -20,19 +20,19 @@
 
 namespace {
 using namespace a2a;
-constexpr char kValidationCode[] = "validation";
-constexpr char kVersionCode[] = "unsupported_version";
-constexpr char kNetworkCode[] = "network";
-constexpr char kRemoteProtocolCode[] = "remote_protocol";
-constexpr char kSerializationCode[] = "serialization";
-constexpr char kInternalCode[] = "internal";
-constexpr char kValidationReason[] = "VALIDATION_ERROR";
-constexpr char kVersionReason[] = "VERSION_NOT_SUPPORTED";
-constexpr char kNetworkReason[] = "NETWORK_ERROR";
-constexpr char kRemoteProtocolReason[] = "REMOTE_PROTOCOL_ERROR";
-constexpr char kContentTypeNotSupportedReason[] = "CONTENT_TYPE_NOT_SUPPORTED";
-constexpr char kInvalidAgentResponseReason[] = "INVALID_AGENT_RESPONSE";
-constexpr char kSerializationReason[] = "SERIALIZATION_ERROR";
+constexpr std::string_view kValidationCode = "validation";
+constexpr std::string_view kVersionCode = "unsupported_version";
+constexpr std::string_view kNetworkCode = "network";
+constexpr std::string_view kRemoteProtocolCode = "remote_protocol";
+constexpr std::string_view kSerializationCode = "serialization";
+constexpr std::string_view kInternalCode = "internal";
+constexpr std::string_view kValidationReason = "VALIDATION_ERROR";
+constexpr std::string_view kVersionReason = "VERSION_NOT_SUPPORTED";
+constexpr std::string_view kNetworkReason = "NETWORK_ERROR";
+constexpr std::string_view kRemoteProtocolReason = "REMOTE_PROTOCOL_ERROR";
+constexpr std::string_view kContentTypeNotSupportedReason = "CONTENT_TYPE_NOT_SUPPORTED";
+constexpr std::string_view kInvalidAgentResponseReason = "INVALID_AGENT_RESPONSE";
+constexpr std::string_view kSerializationReason = "SERIALIZATION_ERROR";
 constexpr auto kMessage = "test error";
 constexpr auto kTaskId = "task-grpc-helpers";
 constexpr auto kPageToken = "page-grpc-helpers";

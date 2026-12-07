@@ -791,6 +791,7 @@ constexpr std::size_t kLiveClients = 32;
 constexpr std::size_t kLargeBody = std::size_t{2} * 1024U * 1024U;
 constexpr auto kIdleDeadline = std::chrono::milliseconds(50);
 constexpr auto kActiveIdleDeadline = std::chrono::milliseconds(500);
+constexpr auto kActivityDuration = kActiveIdleDeadline * 2;
 constexpr auto kActivityInterval = std::chrono::milliseconds(25);
 
 class LiveBackend final : public engine::CoroutineAgentExecutor {
@@ -1118,7 +1119,7 @@ TEST(EventHttpServer, ActivityRefreshesIdleDeadlineBeforeConnectionEventuallyExp
   ASSERT_TRUE(server.Start().ok());
   asio::io_context io;
   auto socket = Connect(io, server);
-  const auto until = std::chrono::steady_clock::now() + kActiveIdleDeadline * 2;
+  const auto until = std::chrono::steady_clock::now() + kActivityDuration;
   do {
     asio::write(socket, asio::buffer(kRequest));
     std::string response;

@@ -324,7 +324,6 @@ TEST_P(AsyncUnaryTest, RejectsMismatchedPayloadBeforeExecution) {
   boost::asio::thread_pool runtime(kWorkerCount);
   AsyncDispatcher dispatcher(executor, runtime.get_executor());
   auto request = GetParam().request;
-  // Choose a payload which is never the valid type for this operation.
   if (std::holds_alternative<ListTasksRequest>(request.payload)) {
     request.payload = lf::a2a::v1::GetTaskRequest{};
   } else {

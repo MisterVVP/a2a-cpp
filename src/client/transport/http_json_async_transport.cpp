@@ -95,8 +95,8 @@ class HttpJsonAsyncTransport final : public AsyncClientTransport {
     completion.RegisterCancellation([handle = std::move(started.value())] { handle.Cancel(); });
   }
 
-  core::Result<HttpRequest> BuildUnaryRequest(HttpOperation operation, std::string body,
-                                              const CallOptions& options) const {
+  [[nodiscard]] core::Result<HttpRequest> BuildUnaryRequest(HttpOperation operation, std::string body,
+                                                            const CallOptions& options) const {
     return http_json_internal::BuildUnaryRequest(resolved_interface_, default_timeout_, operation, std::move(body),
                                                  options);
   }

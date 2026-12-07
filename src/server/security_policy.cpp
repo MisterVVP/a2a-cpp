@@ -146,8 +146,8 @@ class AuthorizedStream final : public ServerStreamSession {
   core::Result<std::optional<lf::a2a::v1::StreamResponse>> NextFor(std::chrono::milliseconds timeout) override {
     return Read(timeout);
   }
-  bool SupportsTimedNext() const noexcept override { return stream_->SupportsTimedNext(); }
-  bool IsLive() const noexcept override { return stream_->IsLive(); }
+  [[nodiscard]] bool SupportsTimedNext() const noexcept override { return stream_->SupportsTimedNext(); }
+  [[nodiscard]] bool IsLive() const noexcept override { return stream_->IsLive(); }
   void Cancel() noexcept override { stream_->Cancel(); }
 
  private:

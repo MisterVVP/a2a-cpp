@@ -45,7 +45,6 @@ struct AsyncGrpcCall final : private core::NonCopyableOrMovable {
     if (state->closed) {
       return false;
     }
-    // Shared-pointer assignment cannot allocate; registration is exception-safe.
     owner = state;
     ++state->active;
     return true;

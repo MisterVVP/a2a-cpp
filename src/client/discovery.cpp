@@ -302,7 +302,6 @@ core::Result<core::AsyncHandle> DiscoveryClient::StartFetchAsync(std::string_vie
 
 void DiscoveryClient::StartDiscoveryRequest(const std::string& url, bool extended, const CallOptions& options,
                                             const core::AsyncCompletion<lf::a2a::v1::AgentCard>& token) {
-  // Parsing uses an owned verifier snapshot and never refers back to this client.
   auto verifier = AsyncCache::SnapshotVerifier(verifier_, async_cache_);
   if (!extended) {
     std::optional<CacheEntry> cached;

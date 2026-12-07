@@ -146,7 +146,6 @@ void DispatchSession::After(const core::Result<DispatchResponse>& result, Interc
     try {
       interceptor->AfterDispatch(request_, context_, result);
     } catch (...) {
-      // Restore authentication even when an audit hook throws, then run the rest.
       RestorePrincipal(context_, principal_);
       continue;
     }

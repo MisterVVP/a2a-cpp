@@ -83,7 +83,6 @@ CurlWindowsReadiness::~CurlWindowsReadiness() {
 }
 
 bool CurlWindowsReadiness::CreateWakeSockets() {
-  // Private wake handles must not escape into child processes.
   const SOCKET listener = CreateWakeSocket();
   wake_writer_ = CreateWakeSocket();
   const bool connected =

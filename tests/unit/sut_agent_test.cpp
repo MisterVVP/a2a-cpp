@@ -27,7 +27,7 @@ constexpr std::string_view kBearerKey = "bearer_token";
 constexpr std::size_t kBindingCount = 3;
 constexpr std::string_view kOpaqueMediaType = "application/x-opaque-sut-type";
 constexpr std::string_view kRawContent = "sut";
-constexpr char kMessageId[] = "media-type-message";
+constexpr const char* kMessageId = "media-type-message";
 
 std::unique_ptr<a2a::tests::sut::SutAgent> MakeAgent(a2a::tests::sut::SutAgentOptions options = {}) {
   const a2a::server::stores::InMemoryStoreFactory factory;

@@ -68,7 +68,6 @@ TEST_P(CurlReactorScaleTest, EstablishedStreamsUseBoundedThreadsAndCancelIndepen
   }
   for (std::size_t index = 1; index < count; ++index) {
     // Acceptance order can differ from submission order across reactor shards.
-    // Finish all remaining server sockets, then collect all client results.
     (void)server.Finish(index);
   }
   (void)server.Finish(0);
@@ -168,7 +167,7 @@ TEST(CurlReactorIntegrationTest, ServerCompletionRacesCancellation) {
     stream->cancel();
     finisher.join();
     ASSERT_EQ(stream->result.wait_for(kReactorTestTimeout), std::future_status::ready);
-    (void)stream->result.get();  // Either terminal outcome wins, exactly once.
+    (void)stream->result.get();
   }
 }
 
@@ -243,8 +242,7 @@ struct ReactorTransfer final {
     (void)curl_easy_setopt(easy.get(), CURLOPT_WRITEFUNCTION, &Receive);
     (void)curl_easy_setopt(easy.get(), CURLOPT_WRITEDATA, this);
   }
-  static std::size_t Receive(char* bytes, std::size_t size, std::size_t count, void* data) {
-    (void)bytes;
+  static std::size_t Receive([[maybe_unused]] char* bytes, std::size_t size, std::size_t count, void* data) {
     auto* probe = static_cast<ReactorTransfer*>(data);
     if (!probe->received) {
       probe->received = true;

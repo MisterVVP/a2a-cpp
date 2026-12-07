@@ -646,7 +646,8 @@ class Connection final : public std::enable_shared_from_this<Connection> {
     return event;
   }
 
-  TerminalResponse EncodeResponse(const HttpServerResponse& response, bool reusable, bool streaming) const {
+  [[nodiscard]] TerminalResponse EncodeResponse(const HttpServerResponse& response, bool reusable,
+                                                bool streaming) const {
     const bool close = !reusable || HttpAdapter::ShouldCloseConnection({}, response);
     if (!FitsOutput(response, runtime_->options.max_output_bytes, streaming)) {
       throw std::runtime_error(std::string(kOutputLimit));

@@ -818,7 +818,7 @@ class HangingLoopbackServer final : private a2a::core::NonCopyable {
   [[nodiscard]] int port() const noexcept { return port_; }
 
  private:
-  void AcceptAndHang() {
+  void AcceptAndHang() const {
     const int client = ::accept(fd_, nullptr, nullptr);
     if (client == kSocketError) {
       return;
@@ -1523,7 +1523,7 @@ void StartScalabilityStreamsAcrossClients(const a2a::http::Request& request,
 TEST(SharedHttpClientTest, OneClientKeepsSixtyFourStreamsOnBoundedSharedThreads) {
   ManyOpenSseLoopbackServer server;
 #if defined(__linux__)
-  const std::size_t baseline_threads = static_cast<std::size_t>(
+  const auto baseline_threads = static_cast<std::size_t>(
       std::distance(std::filesystem::directory_iterator("/proc/self/task"), std::filesystem::directory_iterator{}));
 #endif
   a2a::http::Client client;
@@ -1541,7 +1541,7 @@ TEST(SharedHttpClientTest, OneClientKeepsSixtyFourStreamsOnBoundedSharedThreads)
 
   ASSERT_TRUE(server.WaitForAllStreams(std::chrono::milliseconds(kStreamTimeoutMs)));
 #if defined(__linux__)
-  const std::size_t established_threads = static_cast<std::size_t>(
+  const auto established_threads = static_cast<std::size_t>(
       std::distance(std::filesystem::directory_iterator("/proc/self/task"), std::filesystem::directory_iterator{}));
   EXPECT_LE(established_threads, baseline_threads + kMaximumSharedClientThreadGrowth);
 #endif
@@ -1553,7 +1553,7 @@ TEST(SharedHttpClientTest, OneClientKeepsSixtyFourStreamsOnBoundedSharedThreads)
 TEST(SharedHttpClientTest, SixtyFourClientsShareBoundedProcessReactorPool) {
   ManyOpenSseLoopbackServer server;
 #if defined(__linux__)
-  const std::size_t baseline_threads = static_cast<std::size_t>(
+  const auto baseline_threads = static_cast<std::size_t>(
       std::distance(std::filesystem::directory_iterator("/proc/self/task"), std::filesystem::directory_iterator{}));
 #endif
   a2a::http::Request request;
@@ -1575,7 +1575,7 @@ TEST(SharedHttpClientTest, SixtyFourClientsShareBoundedProcessReactorPool) {
   ASSERT_EQ(completions.size(), kScalabilityStreamCount);
   EXPECT_EQ(a2a::http::testing::CurlStreamReactorPoolSize(), kMaximumStreamReactorPoolSize);
 #if defined(__linux__)
-  const std::size_t established_threads = static_cast<std::size_t>(
+  const auto established_threads = static_cast<std::size_t>(
       std::distance(std::filesystem::directory_iterator("/proc/self/task"), std::filesystem::directory_iterator{}));
   EXPECT_LE(established_threads, baseline_threads + kMaximumSharedClientThreadGrowth);
 #endif

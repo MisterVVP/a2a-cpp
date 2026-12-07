@@ -33,16 +33,17 @@
 namespace a2a::server {
 namespace {
 
-constexpr char kMalformedUrlEncodingMessage[] = "Malformed URL encoding";
-constexpr char kMissingQueryOutputMessage[] = "Query output map is required";
-constexpr char kInvalidRequestTargetMessage[] = "HTTP request target must start with '/'";
-constexpr char kMismatchedBasePathMessage[] = "Request path does not match configured REST API base path";
-constexpr char kExtendedCardPayloadMismatchMessage[] = "GetExtendedAgentCard dispatch returned an unexpected payload";
-constexpr char kHttpDateFormat[] = "%a, %d %b %Y %H:%M:%S GMT";
-constexpr char kLastModifiedHeaderName[] = "Last-Modified";
-constexpr char kEtagHeaderName[] = "ETag";
-constexpr char kRootPath[] = "/";
-constexpr char kSerializationFailureBody[] =
+constexpr const char* kMalformedUrlEncodingMessage = "Malformed URL encoding";
+constexpr const char* kMissingQueryOutputMessage = "Query output map is required";
+constexpr const char* kInvalidRequestTargetMessage = "HTTP request target must start with '/'";
+constexpr const char* kMismatchedBasePathMessage = "Request path does not match configured REST API base path";
+constexpr const char* kExtendedCardPayloadMismatchMessage =
+    "GetExtendedAgentCard dispatch returned an unexpected payload";
+constexpr const char* kHttpDateFormat = "%a, %d %b %Y %H:%M:%S GMT";
+constexpr const char* kLastModifiedHeaderName = "Last-Modified";
+constexpr const char* kEtagHeaderName = "ETag";
+constexpr std::string_view kRootPath = "/";
+constexpr const char* kSerializationFailureBody =
     R"({"error":{"code":500,"status":"INTERNAL","message":"serialization failed"}})";
 
 constexpr int kHexAlphabetOffset = 10;

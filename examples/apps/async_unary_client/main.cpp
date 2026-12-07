@@ -48,7 +48,6 @@ int main(int argc, char** argv) {
   if (!call.ok()) {
     return 1;
   }
-  // Other application work can run here. The callback owns completion delivery.
   if (future.wait_for(kWait) != std::future_status::ready) {
     call.value().Cancel();
     call.value().Wait();

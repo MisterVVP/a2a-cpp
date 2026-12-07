@@ -23,6 +23,6 @@ Checks: >
   -performance-unnecessary-value-param,
   -performance-move-const-arg,
   -bugprone-easily-swappable-parameters
-WarningsAsErrors: '*'
+WarningsAsErrors: '*,-readability-convert-member-functions-to-static'
 HeaderFilterRegex: '^(tests|examples)/'
 FormatStyle: file
