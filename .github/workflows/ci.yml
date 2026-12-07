@@ -96,9 +96,16 @@ jobs:
         run: ctest --test-dir build --output-on-failure
       - name: Run both binding-equivalence tests 100 consecutive times
         run: ctest --test-dir build --output-on-failure --no-tests=error -L '^binding_equivalence$' --repeat until-fail:100
-      - name: Run clang-tidy on changed files with fast profile
+      - name: Run clang-tidy on PR changes
         if: github.event_name == 'pull_request'
-        run: ./scripts/run_clang_tidy_changed.sh origin/${{ github.base_ref }} build
+        env:
+          PR_BASE_REF: ${{ github.base_ref }}
+        run: |
+          if git diff --quiet "origin/$PR_BASE_REF" -- cmake/GrpcVersion.cmake cmake/InstallGrpc.cmake; then
+            ./scripts/run_clang_tidy_changed.sh "origin/$PR_BASE_REF" build
+          else
+            ./scripts/run_clang_tidy.sh --profile split build
+          fi
       - name: Run clang-tidy on all source files with fast profile
         if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.clang_tidy_profile == 'split')
         run: ./scripts/run_clang_tidy.sh --profile split build

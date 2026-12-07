@@ -163,8 +163,8 @@ The repository includes a gRPC 1.86.0 overlay while the builtin registry is on
 packages. Keep the gRPC overlay enabled for both the SDK and the downstream
 consumer, including the host triplet that supplies the code generator.
 
-The overlay fetches SDK sources from reviewed release commit
-`2f9f06f74a8421f366d9ef8c2fba95c0ed572f38`. It can build the candidate before
+The overlay fetches SDK sources from pinned commit
+`92dfbf9abcdd2e24c4a5060e253cd739a13b1536`. It can build the candidate before
 the release tag is published. To test changes in your local SDK sources, use
 [CMake installation](cmake.md#install-as-a-cmake-package).
 
