@@ -1,0 +1,20 @@
+name: Install Linux SDK dependencies
+description: Install system build tools and the pinned gRPC and Protobuf toolchain
+inputs:
+  tsan:
+    description: Build gRPC and Protobuf with the ThreadSanitizer ABI
+    default: 'OFF'
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v5
+      with:
+        path: ${{ runner.temp }}/a2a-grpc-${{ inputs.tsan }}
+        key: ${{ runner.os }}-${{ runner.arch }}-ubuntu-24.04-grpc-${{ inputs.tsan }}-${{ hashFiles('cmake/GrpcVersion.cmake', 'cmake/InstallGrpc.cmake') }}
+    - shell: bash
+      env:
+        A2A_GRPC_INSTALL_PREFIX: ${{ runner.temp }}/a2a-grpc-${{ inputs.tsan }}
+        A2A_GRPC_TSAN: ${{ inputs.tsan }}
+      run: |
+        A2A_GRPC_BUILD_JOBS="$(nproc)" ./scripts/install_build_deps.sh
+        echo "CMAKE_PREFIX_PATH=$A2A_GRPC_INSTALL_PREFIX${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}" >> "$GITHUB_ENV"

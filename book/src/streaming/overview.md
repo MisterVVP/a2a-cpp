@@ -112,10 +112,11 @@ On Debian, Ubuntu, or macOS, build both examples with:
 
 ```bash
 ./scripts/install_build_deps.sh
+export CMAKE_PREFIX_PATH="$HOME/.local/a2a-deps/grpc${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
 ./scripts/run_examples.sh build-example streaming_server streaming_client
 ```
 
-On macOS, `brew install cmake ninja protobuf grpc re2 abseil curl simdjson` may be used instead of the dependency script.
+On macOS, `brew install cmake ninja grpc curl simdjson` may be used instead of the dependency script.
 
 On Windows, install Visual Studio 2022 with the C++ workload and use Git Bash:
 

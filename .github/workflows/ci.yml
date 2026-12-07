@@ -61,9 +61,9 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-      - name: Install deps
+      - uses: ./.github/actions/install-linux-build-deps
+      - name: Install clang-tidy and coverage tooling
         run: |
-          ./scripts/install_build_deps.sh
           # Clang 18 misanalyzes suspended Boost.Asio coroutine frames. Keep the
           # analyzer enabled and use Clang 19 without changing the build compiler.
           sudo apt-get install -y --no-install-recommends clang-tidy-19
@@ -94,6 +94,8 @@ jobs:
         run: cmake --build build -j"$(nproc)"
       - name: Test
         run: ctest --test-dir build --output-on-failure
+      - name: Run both binding-equivalence tests 100 consecutive times
+        run: ctest --test-dir build --output-on-failure --no-tests=error -L '^binding_equivalence$' --repeat until-fail:100
       - name: Run clang-tidy on changed files with fast profile
         if: github.event_name == 'pull_request'
         run: ./scripts/run_clang_tidy_changed.sh origin/${{ github.base_ref }} build
@@ -228,15 +230,14 @@ jobs:
       A2A_TEST_POSTGRES_DSN: postgresql://a2a:a2a@127.0.0.1:5432/a2a
     steps:
       - uses: actions/checkout@v6
-      - name: Install deps
-        run: ./scripts/install_build_deps.sh
+      - uses: ./.github/actions/install-linux-build-deps
       - name: Install async I/O dependencies
         run: |
           cmake -DA2A_BOOST_INSTALL_PREFIX=${{ runner.temp }}/a2a-deps -P cmake/InstallBoost.cmake
           cmake -DA2A_SIMDJSON_INSTALL_PREFIX=${{ runner.temp }}/a2a-deps -P cmake/InstallSimdjson.cmake
       - name: Run and report the performance matrix
         env:
-          CMAKE_PREFIX_PATH: ${{ runner.temp }}/a2a-deps
+          CMAKE_PREFIX_PATH: ${{ runner.temp }}/a2a-deps:${{ runner.temp }}/a2a-grpc-OFF
         run: |
           status=0
           ./scripts/run_performance_tests.sh --profile ci --report-dir perf-artifacts/normal || status=$?
@@ -273,8 +274,7 @@ jobs:
       A2A_TEST_POSTGRES_DSN: postgresql://a2a:a2a@127.0.0.1:5432/a2a
     steps:
       - uses: actions/checkout@v6
-      - name: Install deps
-        run: ./scripts/install_build_deps.sh
+      - uses: ./.github/actions/install-linux-build-deps
       - name: Run PostgreSQL tail validation profile
         run: >-
           ./scripts/run_performance_tests.sh --profile postgres-tail
@@ -321,9 +321,9 @@ jobs:
       A2A_BENCHMARK_THREADS: 4
     steps:
       - uses: actions/checkout@v6
-      - name: Install deps
+      - uses: ./.github/actions/install-linux-build-deps
+      - name: Install Go
         run: |
-          ./scripts/install_build_deps.sh
           sudo apt-get install -y --no-install-recommends golang-go
       - name: Configure benchmark build
         run: |
@@ -382,8 +382,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-      - name: Install deps
-        run: ./scripts/install_build_deps.sh
+      - uses: ./.github/actions/install-linux-build-deps
       - name: Run example apps smoke
         run: ./scripts/run_examples.sh build-examples
 
@@ -391,9 +390,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-      - name: Install deps
+      - uses: ./.github/actions/install-linux-build-deps
+      - name: Install coverage tooling
         run: |
-          ./scripts/install_build_deps.sh
           python3 -m pip install --upgrade gcovr
       - name: Coverage gate
         run: ./scripts/run_coverage.sh
@@ -407,9 +406,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-      - name: Install deps
+      - uses: ./.github/actions/install-linux-build-deps
+      - name: Install Clang
         run: |
-          ./scripts/install_build_deps.sh
           sudo apt-get install -y --no-install-recommends clang
       - name: Install pinned Boost.Asio dependencies
         run: >-
@@ -424,13 +423,19 @@ jobs:
   thread-sanitizer:
     name: ThreadSanitizer focused concurrency tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
-      - name: Install deps
+      - name: Install Clang
         run: |
-          ./scripts/install_build_deps.sh
+          sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang
+      - uses: ./.github/actions/install-linux-build-deps
+        with:
+          tsan: 'ON'
+        env:
+          CC: clang
+          CXX: clang++
       - name: Install pinned Boost.Asio dependencies
         run: >-
           cmake -DA2A_BOOST_INSTALL_PREFIX=${{ runner.temp }}/a2a-boost
@@ -438,16 +443,16 @@ jobs:
       - name: Run focused ThreadSanitizer profile
         env:
           A2A_TSAN_ASIO: "ON"
-          CMAKE_PREFIX_PATH: ${{ runner.temp }}/a2a-boost
+          CMAKE_PREFIX_PATH: ${{ runner.temp }}/a2a-boost:${{ runner.temp }}/a2a-grpc-ON
         run: ./scripts/run_thread_sanitizer.sh
 
   python-cross-sdk-interop:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-      - name: Install deps
+      - uses: ./.github/actions/install-linux-build-deps
+      - name: Install Python gRPC tools
         run: |
-          ./scripts/install_build_deps.sh
           sudo apt-get install -y --no-install-recommends python3-grpcio python3-grpc-tools
       - name: Run pinned Python cross-SDK interop
         env:
@@ -459,10 +464,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-      - name: Install deps
+      - uses: ./.github/actions/install-linux-build-deps
+      - name: Install Python gRPC tools
         run: |
-          ./scripts/install_build_deps.sh
-          sudo apt-get install -y --no-install-recommends python3-grpcio python3-grpc-tools
+          sudo apt-get install -y --no-install-recommends python3-grpcio python3-grpc-tools protobuf-compiler protobuf-compiler-grpc
       - name: Run mixed-runtime interop (Python server -> C++ client)
         env:
           SCENARIO: python-server-cpp-client
@@ -472,10 +477,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-      - name: Install deps
+      - uses: ./.github/actions/install-linux-build-deps
+      - name: Install Python gRPC tools
         run: |
-          ./scripts/install_build_deps.sh
-          sudo apt-get install -y --no-install-recommends python3-grpcio python3-grpc-tools
+          sudo apt-get install -y --no-install-recommends python3-grpcio python3-grpc-tools protobuf-compiler protobuf-compiler-grpc
       - name: Run mixed-runtime interop (C++ server -> Python client)
         env:
           SCENARIO: cpp-server-python-client
@@ -488,8 +493,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Install dependencies
-        run: ./scripts/install_build_deps.sh
+      - uses: ./.github/actions/install-linux-build-deps
 
       - name: Run HTTP SSE interoperability fixtures
         run: ./scripts/run_http_sse_interop.sh
@@ -519,7 +523,7 @@ jobs:
       - uses: actions/checkout@v6
       - name: Install dependencies
         run: |
-          brew install cmake ninja protobuf grpc re2 abseil curl simdjson
+          brew install cmake ninja grpc curl simdjson
           if [[ "${{ matrix.asio }}" == "ON" ]]; then
             brew install boost llvm
           fi
@@ -570,7 +574,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: C:/vcpkg/downloads
-          key: ${{ runner.os }}-vcpkg-downloads-${{ hashFiles('**/vcpkg.json', '**/vcpkg-configuration.json') }}
+          key: ${{ runner.os }}-vcpkg-downloads-${{ hashFiles('**/vcpkg.json', '**/vcpkg-configuration.json', 'vcpkg-overlay-ports/grpc/**') }}
           restore-keys: |
             ${{ runner.os }}-vcpkg-downloads-
 
@@ -579,7 +583,7 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: C:/vcpkg-binary-cache
-          key: ${{ runner.os }}-vcpkg-bin-${{ env.VCPKG_DEFAULT_TRIPLET }}-${{ hashFiles('**/vcpkg.json', '**/vcpkg-configuration.json', 'triplets/ci-x64-windows-release.cmake') }}
+          key: ${{ runner.os }}-vcpkg-bin-${{ env.VCPKG_DEFAULT_TRIPLET }}-${{ hashFiles('**/vcpkg.json', '**/vcpkg-configuration.json', 'vcpkg-overlay-ports/grpc/**', 'triplets/ci-x64-windows-release.cmake') }}
           restore-keys: |
             ${{ runner.os }}-vcpkg-bin-${{ env.VCPKG_DEFAULT_TRIPLET }}-
 
@@ -601,7 +605,7 @@ jobs:
         uses: actions/cache/save@v5
         with:
           path: C:/vcpkg-binary-cache
-          key: ${{ runner.os }}-vcpkg-bin-${{ env.VCPKG_DEFAULT_TRIPLET }}-${{ hashFiles('**/vcpkg.json', '**/vcpkg-configuration.json', 'triplets/ci-x64-windows-release.cmake') }}
+          key: ${{ runner.os }}-vcpkg-bin-${{ env.VCPKG_DEFAULT_TRIPLET }}-${{ hashFiles('**/vcpkg.json', '**/vcpkg-configuration.json', 'vcpkg-overlay-ports/grpc/**', 'triplets/ci-x64-windows-release.cmake') }}
 
       - name: Setup MSVC build environment
         uses: ilammy/msvc-dev-cmd@v1

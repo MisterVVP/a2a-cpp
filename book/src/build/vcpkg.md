@@ -139,7 +139,7 @@ The repository includes an overlay port at `vcpkg-overlay-ports/a2a-cpp`. A down
 {
   "default-registry": {
     "kind": "builtin",
-    "baseline": "664933b8d385dfc01f4e0cdff4c7c74e71f6a740"
+    "baseline": "085a2c3559229d0f0828d8eabc5d8acecefef2ba"
   },
   "overlay-ports": [
     "path/to/a2a-cpp/vcpkg-overlay-ports"
@@ -157,6 +157,11 @@ target_link_libraries(my_a2a_app PRIVATE a2a::client a2a::server a2a::core)
 A complete example is available in `examples/installed_package_consumer/`.
 The overlay builds static SDK libraries. On Windows, select a static-library
 triplet such as `x64-windows-static-md`.
+
+The repository includes a gRPC 1.86.0 overlay while the builtin registry is on
+1.84.0. It uses the registry's Protobuf 7.36.2, Abseil, OpenSSL, RE2 and c-ares
+packages. Keep the gRPC overlay enabled for both the SDK and the downstream
+consumer, including the host triplet that supplies the code generator.
 
 The overlay fetches SDK sources from reviewed release commit
 `2f9f06f74a8421f366d9ef8c2fba95c0ed572f38`. It can build the candidate before

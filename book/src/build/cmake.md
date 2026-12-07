@@ -6,7 +6,7 @@
 
 - CMake 3.25 or newer.
 - A C++20 compiler.
-- Protobuf and gRPC development packages.
+- gRPC C++ 1.86.0+ and its matching Protobuf and Abseil packages.
 - simdjson 3.0+ for SDK JSON parsing, including builds with signing disabled.
 - Optional: libcurl for the default buffered outbound HTTP implementation.
 - Optional: Boost 1.92+ headers and CMake package configuration when `A2A_ENABLE_ASIO=ON`
@@ -18,12 +18,13 @@ On Ubuntu-like systems, the repository helper installs the dependencies used by 
 
 ```bash
 ./scripts/install_build_deps.sh
+export CMAKE_PREFIX_PATH="$HOME/.local/a2a-deps/grpc${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
 ```
 
 On macOS, install equivalent packages with Homebrew:
 
 ```bash
-brew install cmake ninja protobuf grpc re2 abseil curl simdjson
+brew install cmake ninja grpc curl simdjson
 ```
 
 On Windows, install Visual Studio 2022 with the **Desktop development with C++** workload and Git for Windows. Then run the repository dependency helper from Git Bash:
@@ -52,6 +53,11 @@ cmake -S . -B build \
 ```
 
 ## Build and test
+
+An installed SDK package requires the exact gRPC and Protobuf versions used to
+build it. Use the same dependency prefix for the SDK and its consumers, so the
+public generated headers and the linked C++ runtimes agree. Rebuild the SDK when
+changing either dependency version.
 
 Single-configuration generators:
 

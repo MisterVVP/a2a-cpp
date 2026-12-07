@@ -12,6 +12,7 @@ explains how to run the SDK validation tools.
 
 ```bash
 ./scripts/install_build_deps.sh
+export CMAKE_PREFIX_PATH="$HOME/.local/a2a-deps/grpc${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
 ./scripts/verify_changes.sh
 ```
 

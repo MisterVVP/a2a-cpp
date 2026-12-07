@@ -8,7 +8,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
-      - run: ./scripts/install_build_deps.sh
+      - uses: ./.github/actions/install-linux-build-deps
       - run: ./scripts/run_tutorials.sh
   docker-smoke:
     runs-on: ubuntu-24.04
