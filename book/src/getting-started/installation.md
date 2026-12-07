@@ -69,6 +69,17 @@ The same script also supports Windows when run from Git Bash.
 brew install cmake ninja grpc curl simdjson
 ```
 
+If Homebrew supplies gRPC older than 1.86.0, build the pinned dependency stack
+with the same installer used by the macOS CI job:
+
+```bash
+brew install cmake ninja openssl@3 curl simdjson
+CMAKE_PREFIX_PATH="$(brew --prefix openssl@3)" cmake \
+  -DA2A_GRPC_INSTALL_PREFIX="$HOME/.local/a2a-deps/grpc" \
+  -P cmake/InstallGrpc.cmake
+export CMAKE_PREFIX_PATH="$HOME/.local/a2a-deps/grpc${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
+```
+
 When enabling PostgreSQL-backed stores, also install the PostgreSQL client package:
 
 ```bash
@@ -104,10 +115,10 @@ cmake -S . -B build \
 On macOS, use the same Homebrew prefixes validated by CI:
 
 ```bash
+CMAKE_PREFIX_PATH="${CMAKE_PREFIX_PATH:+$CMAKE_PREFIX_PATH:}$(brew --prefix):$(brew --prefix curl)" \
 cmake -S . -B build -G Ninja \
   -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-  -DCMAKE_PREFIX_PATH="$(brew --prefix);$(brew --prefix curl)"
+  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 ```
 
 When `A2A_ENABLE_POSTGRES_STORE=ON`, append `$(brew --prefix libpq)` to `CMAKE_PREFIX_PATH`.

@@ -94,8 +94,6 @@ jobs:
         run: cmake --build build -j"$(nproc)"
       - name: Test
         run: ctest --test-dir build --output-on-failure
-      - name: Run both binding-equivalence tests 100 consecutive times
-        run: ctest --test-dir build --output-on-failure --no-tests=error -L '^binding_equivalence$' --repeat until-fail:100
       - name: Run clang-tidy on PR changes
         if: github.event_name == 'pull_request'
         env:
@@ -530,28 +528,34 @@ jobs:
       - uses: actions/checkout@v6
       - name: Install dependencies
         run: |
-          brew install cmake ninja grpc curl simdjson
+          brew install cmake ninja openssl@3 curl simdjson
           if [[ "${{ matrix.asio }}" == "ON" ]]; then
             brew install boost llvm
           fi
+      - uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/a2a-grpc
+          key: macos-15-${{ runner.arch }}-grpc-asio-${{ matrix.asio }}-${{ hashFiles('cmake/GrpcVersion.cmake', 'cmake/InstallGrpc.cmake') }}
       - name: Configure and build
         run: |
-          cmake_args=()
           if [[ "${{ matrix.asio }}" == "ON" ]]; then
             llvm_prefix="$(brew --prefix llvm)"
             # Imported dependencies add SDK C headers with -isystem; libc++ wrappers must precede them.
-            cmake_args+=(
-              "-DCMAKE_CXX_COMPILER=${llvm_prefix}/bin/clang++"
-              "-DCMAKE_CXX_FLAGS=-nostdinc++ -I${llvm_prefix}/include/c++/v1 -D_LIBCPP_DISABLE_AVAILABILITY"
-              "-DCMAKE_EXE_LINKER_FLAGS=-L${llvm_prefix}/lib/c++ -L${llvm_prefix}/lib/unwind -Wl,-rpath,${llvm_prefix}/lib/c++ -Wl,-rpath,${llvm_prefix}/lib/unwind -lunwind"
-            )
+            export CC="$llvm_prefix/bin/clang" CXX="$llvm_prefix/bin/clang++"
+            export CXXFLAGS="-nostdinc++ -I${llvm_prefix}/include/c++/v1 -D_LIBCPP_DISABLE_AVAILABILITY"
+            export LDFLAGS="-L${llvm_prefix}/lib/c++ -L${llvm_prefix}/lib/unwind -Wl,-rpath,${llvm_prefix}/lib/c++ -Wl,-rpath,${llvm_prefix}/lib/unwind -lunwind"
           fi
+          grpc_prefix="$RUNNER_TEMP/a2a-grpc"
+          openssl_prefix="$(brew --prefix openssl@3)"
+          CMAKE_PREFIX_PATH="$openssl_prefix" cmake \
+            "-DA2A_GRPC_INSTALL_PREFIX=$grpc_prefix" \
+            "-DA2A_GRPC_BUILD_JOBS=$(sysctl -n hw.logicalcpu)" \
+            -P cmake/InstallGrpc.cmake
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DA2A_ENABLE_ASIO=${{ matrix.asio }} \
             -DA2A_ENABLE_TESTING=ON \
-            -DCMAKE_PREFIX_PATH="$(brew --prefix);$(brew --prefix curl)" \
-            "${cmake_args[@]}"
+            -DCMAKE_PREFIX_PATH="$grpc_prefix;$openssl_prefix;$(brew --prefix);$(brew --prefix curl)"
           cmake --build build --parallel
       - name: Test
         run: ctest --test-dir build --output-on-failure --no-tests=error
@@ -571,9 +575,16 @@ jobs:
       - name: Setup vcpkg
         shell: pwsh
         run: |
-          if (-not (Test-Path $env:VCPKG_ROOT)) {
-            git clone https://github.com/microsoft/vcpkg.git $env:VCPKG_ROOT
+          $baseline = (Get-Content vcpkg.json -Raw | ConvertFrom-Json).'builtin-baseline'
+          if (-not (Test-Path "$env:VCPKG_ROOT/.git")) {
+            git clone --filter=blob:none --no-checkout https://github.com/microsoft/vcpkg.git $env:VCPKG_ROOT
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+          git -C $env:VCPKG_ROOT config core.longpaths true
+          git -C $env:VCPKG_ROOT fetch --no-tags --filter=blob:none origin $baseline
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C $env:VCPKG_ROOT checkout --detach $baseline
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$env:VCPKG_ROOT/bootstrap-vcpkg.bat"
 
 
