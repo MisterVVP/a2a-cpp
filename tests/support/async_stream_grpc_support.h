@@ -57,13 +57,16 @@ class NativeStreamServer final {
     service_.Shutdown();
     application->publications.Shutdown();
     if (server_ != nullptr) {
-      server_->Shutdown();
-      server_->Wait();
+      DrainHost();
     }
     runtime_.Join();
   }
   bool Ready() const { return server_ != nullptr && port_ != 0; }
   void Shutdown() { service_.Shutdown(); }
+  void DrainHost() {
+    server_->Shutdown();
+    server_->Wait();
+  }
   std::shared_ptr<::grpc::Channel> Channel() const { return channel_; }
   std::string Endpoint() const {
     std::string endpoint(kStreamEndpoint);

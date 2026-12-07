@@ -34,6 +34,15 @@ constexpr std::size_t kBurstStreamEvents = 128;
 constexpr auto kGrpcStreamTaskDirectory = "/proc/self/task";
 #endif
 constexpr auto kIdleThreadAllowance = kStreamConcurrency / 2;
+
+std::unique_ptr<lf::a2a::v1::A2AService::Stub> MakeFlowControlledStreamStub(const std::string& endpoint) {
+  ::grpc::ChannelArguments arguments;
+  arguments.SetInt(GRPC_ARG_HTTP2_STREAM_LOOKAHEAD_BYTES, kMinimumStreamLookaheadBytes);
+  arguments.SetInt(GRPC_ARG_HTTP2_BDP_PROBE, 0);
+  return lf::a2a::v1::A2AService::NewStub(
+      ::grpc::CreateCustomChannel(endpoint, ::grpc::InsecureChannelCredentials(), arguments));
+}
+
 class NativeStreamAfter final : public ServerInterceptor {
  public:
   void AfterDispatch(const DispatchRequest& /*request*/, RequestContext& /*context*/,
@@ -220,6 +229,20 @@ TEST(AsyncStreamGrpc, CancelsSlowReaderWhileLargeWriteIsOutstanding) {
   }
   EXPECT_EQ(after->count, 1);
 }
+::grpc::Status ShutdownAndFinishSlowStream(NativeStreamServer& server, NativeStream& call) {
+  server.Shutdown();
+  auto stopped = std::async(std::launch::async, [&server] { server.DrainHost(); });
+  const bool drained = stopped.wait_for(kCoroutineWait) == std::future_status::ready;
+  if (!drained) {
+    call.context.TryCancel();
+  }
+  while (call.Read()) {
+  }
+  const auto status = call.Finish();
+  stopped.get();
+  EXPECT_TRUE(drained);
+  return status;
+}
 TEST(AsyncStreamGrpc, ShutdownReleasesSlowBatchWithoutAcknowledgingIt) {
   constexpr std::size_t kLargeBatchEventBytes = 1024UL * 1024UL;
   NativeStreamServer server;
@@ -227,15 +250,18 @@ TEST(AsyncStreamGrpc, ShutdownReleasesSlowBatchWithoutAcknowledgingIt) {
   server.application->batch = true;
   server.application->event_count = AsyncServerStreamSession::kMaxBatchEvents;
   server.application->payload_bytes = kLargeBatchEventBytes;
-  const auto call = server.Start();
-  call->reader->WaitForInitialMetadata();
-  ASSERT_TRUE(call->Read());
-  ASSERT_TRUE(call->Read());
-  server.Shutdown();
-  while (call->Read()) {
-  }
-  const auto status = call->Finish().error_code();
-  EXPECT_TRUE(status == ::grpc::StatusCode::CANCELLED || status == ::grpc::StatusCode::UNAVAILABLE);
+  auto stub = MakeFlowControlledStreamStub(server.Endpoint());
+  NativeStream call;
+  PrepareStreamClient(call.context);
+  call.reader = stub->SendStreamingMessage(&call.context, lf::a2a::v1::SendMessageRequest{});
+  call.reader->WaitForInitialMetadata();
+  ASSERT_TRUE(call.Read());
+  ASSERT_TRUE(call.Read());
+  ASSERT_EQ(server.application->acknowledged, 0U);
+  const auto status = ShutdownAndFinishSlowStream(server, call);
+  EXPECT_TRUE(status.error_code() == ::grpc::StatusCode::CANCELLED ||
+              status.error_code() == ::grpc::StatusCode::UNAVAILABLE)
+      << status.error_code() << ' ' << status.error_message();
   EXPECT_EQ(server.application->acknowledged, 0U);
 }
 class SdkStreamObserver final : public client::StreamObserver {
@@ -552,11 +578,7 @@ TEST(AsyncStreamGrpc, ShutdownDrainsHostWithAnUnreadFlowControlledWrite) {
   ASSERT_NE(server, nullptr);
   std::string endpoint(kStreamEndpoint);
   endpoint.append(std::to_string(port));
-  ::grpc::ChannelArguments arguments;
-  arguments.SetInt(GRPC_ARG_HTTP2_STREAM_LOOKAHEAD_BYTES, kMinimumStreamLookaheadBytes);
-  arguments.SetInt(GRPC_ARG_HTTP2_BDP_PROBE, 0);
-  auto stub = lf::a2a::v1::A2AService::NewStub(
-      ::grpc::CreateCustomChannel(endpoint, ::grpc::InsecureChannelCredentials(), arguments));
+  auto stub = MakeFlowControlledStreamStub(endpoint);
   ::grpc::ClientContext context;
   context.AddMetadata(std::string(GrpcServerTransport::kVersionMetadataKey),
                       std::string(core::Version::kProtocolVersion));

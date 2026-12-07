@@ -27,6 +27,7 @@ constexpr auto kBearerKey = "bearer_token";
 constexpr auto kToken = "context-token";
 constexpr auto kRequestIdKey = "x-request-id";
 constexpr auto kRequestId = "grpc-context-request";
+constexpr auto kEarlierRequestId = "grpc-context-earlier-request";
 
 class GrpcRequestContextTest : public ::testing::Test {
  private:
@@ -40,6 +41,7 @@ TEST_F(GrpcRequestContextTest, OwnsValidatedVersionAuthAndCustomHeaders) {
   spouse.AddClientMetadata(std::string(core::Version::kHeaderName), core::Version::HeaderValue());
   spouse.AddClientMetadata(kExtensionsKey, kRequiredExtension);
   spouse.AddClientMetadata(kAuthorizationKey, kAuthorizationValue);
+  spouse.AddClientMetadata(kRequestIdKey, kEarlierRequestId);
   spouse.AddClientMetadata(kRequestIdKey, kRequestId);
   const auto result =
       server::BuildGrpcRequestContext(context, server::RequiredExtensionsValidator({kRequiredExtension}));

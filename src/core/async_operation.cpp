@@ -60,7 +60,7 @@ class CompletionRuntime final : private NonCopyableOrMovable {
 
 #if defined(A2A_ENABLE_BENCHMARK_SUPPORT)
   void IncreaseOperationCapacity(std::size_t capacity) {
-    std::lock_guard lock(mutex_);
+    std::lock_guard lock(operations_mutex_);
     operation_capacity_ = std::max(capacity, operation_capacity_);
   }
 #endif
@@ -76,7 +76,7 @@ class CompletionRuntime final : private NonCopyableOrMovable {
     if (startup_error_) {
       std::rethrow_exception(startup_error_);
     }
-    std::lock_guard lock(mutex_);
+    std::lock_guard lock(operations_mutex_);
     if (operations_.size() >= operation_capacity_) {
       return false;
     }
@@ -99,13 +99,13 @@ class CompletionRuntime final : private NonCopyableOrMovable {
   }
   void Submit(std::function<void()> task) {
     {
-      std::lock_guard lock(mutex_);
+      std::lock_guard lock(tasks_mutex_);
       tasks_.push_back(std::move(task));
     }
     tasks_available_.notify_one();
   }
   void Release(async_detail::Operation* operation) {
-    std::lock_guard lock(mutex_);
+    std::lock_guard lock(operations_mutex_);
     const auto found = operations_.find(operation);
     if (found != operations_.end()) {
       deadlines_.erase(found->second);
@@ -116,7 +116,7 @@ class CompletionRuntime final : private NonCopyableOrMovable {
  private:
   void Stop() {
     {
-      std::lock_guard lock(mutex_);
+      std::scoped_lock lock(operations_mutex_, tasks_mutex_);
       stopping_ = true;
     }
     tasks_available_.notify_all();
@@ -135,7 +135,7 @@ class CompletionRuntime final : private NonCopyableOrMovable {
     while (true) {
       std::function<void()> task;
       {
-        std::unique_lock lock(mutex_);
+        std::unique_lock lock(tasks_mutex_);
         tasks_available_.wait(lock, [this] { return stopping_ || !tasks_.empty(); });
         if (tasks_.empty() && stopping_) {
           return;
@@ -147,7 +147,7 @@ class CompletionRuntime final : private NonCopyableOrMovable {
     }
   }
   void RunTimer() {
-    std::unique_lock lock(mutex_);
+    std::unique_lock lock(operations_mutex_);
     while (!stopping_) {
       // max() also marks expired calls awaiting callback cleanup. Converting it
       // to a system-clock timed wait can overflow on older standard libraries.
@@ -173,10 +173,11 @@ class CompletionRuntime final : private NonCopyableOrMovable {
   }
   std::once_flag started_;
   std::exception_ptr startup_error_;
-  std::mutex mutex_;
+  std::mutex tasks_mutex_;
   std::condition_variable tasks_available_;
-  std::condition_variable deadlines_changed_;
   std::deque<std::function<void()>> tasks_;
+  std::mutex operations_mutex_;
+  std::condition_variable deadlines_changed_;
   std::multimap<Clock::time_point, std::shared_ptr<async_detail::Operation>> deadlines_;
   Clock::time_point timer_deadline_ = Clock::time_point::max();
   std::unordered_map<async_detail::Operation*, decltype(deadlines_)::iterator> operations_;
