@@ -31,6 +31,8 @@ Tests that require an unavailable backend explicitly skip.
 
 ## Coverage
 
+The coverage build uses atomic counter updates for tests that exercise
+instrumented code from multiple threads.
 
 ```bash
 python3 -m pip install --upgrade gcovr

@@ -7,7 +7,7 @@ REPORT_DIR="${2:-${BUILD_DIR}/coverage}"
 cmake -S . -B "${BUILD_DIR}" -G Ninja \
   -DCMAKE_BUILD_TYPE=Debug \
   -DA2A_BUILD_EXAMPLES=ON \
-  -DCMAKE_CXX_FLAGS='--coverage -O0 -g' \
+  -DCMAKE_CXX_FLAGS='--coverage -fprofile-update=atomic -O0 -g' \
   -DCMAKE_EXE_LINKER_FLAGS='--coverage' \
   -DCMAKE_SHARED_LINKER_FLAGS='--coverage'
 

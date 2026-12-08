@@ -17,7 +17,7 @@ set(A2A_PROTO_INCLUDE_ARGS
 )
 
 list(APPEND A2A_PROTO_INCLUDE_ARGS
-  "--proto_path=$<JOIN:$<TARGET_PROPERTY:protobuf::libprotobuf,INTERFACE_INCLUDE_DIRECTORIES>,;--proto_path=>")
+  "--proto_path=$<JOIN:$<REMOVE_DUPLICATES:$<TARGET_PROPERTY:protobuf::libprotobuf,INTERFACE_INCLUDE_DIRECTORIES>>,$<SEMICOLON>--proto_path=>")
 
 set(A2A_PROTO_SRCS
   "${A2A_GENERATED_DIR}/a2a/v1/a2a.pb.cc"

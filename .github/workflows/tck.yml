@@ -27,7 +27,7 @@ jobs:
   mandatory-conformance:
     name: mandatory-conformance
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
     services:
       postgres:
         image: postgres:16

@@ -472,9 +472,11 @@ jobs:
       - uses: ./.github/actions/install-linux-build-deps
       - name: Install Python gRPC tools
         run: |
-          sudo apt-get install -y --no-install-recommends python3-grpcio python3-grpc-tools protobuf-compiler protobuf-compiler-grpc
+          sudo apt-get install -y --no-install-recommends python3-grpcio libprotobuf-dev protobuf-compiler protobuf-compiler-grpc
       - name: Run mixed-runtime interop (Python server -> C++ client)
         env:
+          PROTOC: /usr/bin/protoc
+          PY_BIN: /usr/bin/python3
           SCENARIO: python-server-cpp-client
         run: ./scripts/run_mixed_runtime_interop.sh
 
@@ -485,9 +487,11 @@ jobs:
       - uses: ./.github/actions/install-linux-build-deps
       - name: Install Python gRPC tools
         run: |
-          sudo apt-get install -y --no-install-recommends python3-grpcio python3-grpc-tools protobuf-compiler protobuf-compiler-grpc
+          sudo apt-get install -y --no-install-recommends python3-grpcio libprotobuf-dev protobuf-compiler protobuf-compiler-grpc
       - name: Run mixed-runtime interop (C++ server -> Python client)
         env:
+          PROTOC: /usr/bin/protoc
+          PY_BIN: /usr/bin/python3
           SCENARIO: cpp-server-python-client
         run: ./scripts/run_mixed_runtime_interop.sh
 
