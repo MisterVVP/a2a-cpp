@@ -1108,6 +1108,13 @@ if(Python3_Interpreter_FOUND)
             ${CMAKE_SOURCE_DIR}/scripts/run_examples.sh
             ${CMAKE_SOURCE_DIR}/scripts/install_build_deps.sh
   )
+  if(UNIX)
+    add_test(
+      NAME run_clang_tidy_changed_test
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_clang_tidy_changed_test.py
+              ${CMAKE_SOURCE_DIR}/scripts/run_clang_tidy_changed.sh
+    )
+  endif()
 endif()
 
 add_executable(a2a_performance_driver

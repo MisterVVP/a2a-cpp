@@ -97,13 +97,8 @@ jobs:
       - name: Run clang-tidy on PR changes
         if: github.event_name == 'pull_request'
         env:
-          PR_BASE_REF: ${{ github.base_ref }}
-        run: |
-          if git diff --quiet "origin/$PR_BASE_REF" -- cmake/GrpcVersion.cmake cmake/InstallGrpc.cmake; then
-            ./scripts/run_clang_tidy_changed.sh "origin/$PR_BASE_REF" build
-          else
-            ./scripts/run_clang_tidy.sh --profile split build
-          fi
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: ./scripts/run_clang_tidy_changed.sh "$PR_BASE_SHA" build
       - name: Run clang-tidy on all source files with fast profile
         if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.clang_tidy_profile == 'split')
         run: ./scripts/run_clang_tidy.sh --profile split build
@@ -388,8 +383,15 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/install-linux-build-deps
+      - name: Build example apps with a shared SDK
+        run: |
+          cmake -S examples/fetch_content_consumer -B build-examples -G Ninja \
+            "-DA2A_CPP_GIT_REPOSITORY=file://$GITHUB_WORKSPACE" \
+            "-DA2A_CPP_GIT_TAG=$GITHUB_SHA" \
+            '-DA2A_EXAMPLE_APPS=hello_agent;simple_client;rest_server;json_rpc_server;grpc_server;streaming_client;streaming_server;push_notifications;auth_policy_server'
+          cmake --build build-examples --parallel "$(nproc)"
       - name: Run example apps smoke
-        run: ./scripts/run_examples.sh build-examples
+        run: ctest --test-dir build-examples --output-on-failure --no-tests=error
 
   coverage:
     runs-on: ubuntu-24.04
@@ -572,6 +574,7 @@ jobs:
       VCPKG_DEFAULT_TRIPLET: ci-x64-windows-release
       VCPKG_HOST_TRIPLET: ci-x64-windows-release
       VCPKG_OVERLAY_TRIPLETS: ${{ github.workspace }}/triplets
+      VCPKG_INSTALLED_DIR: ${{ github.workspace }}/build/vcpkg_installed
       VCPKG_BINARY_SOURCES: clear;files,C:/vcpkg-binary-cache,readwrite
     steps:
       - uses: actions/checkout@v6
@@ -600,12 +603,24 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-vcpkg-downloads-
 
+      - name: Setup MSVC build environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Fingerprint the Windows toolchain
+        id: windows-toolchain
+        shell: pwsh
+        run: |
+          $compiler = (Get-Command cl.exe -ErrorAction Stop).Source
+          $compilerHash = (Get-FileHash $compiler -Algorithm SHA256).Hash
+          $sdkVersion = $env:WindowsSDKVersion.TrimEnd('\')
+          "fingerprint=$compilerHash-$sdkVersion" >> $env:GITHUB_OUTPUT
+
       - name: Restore vcpkg binary cache
         id: windows-vcpkg-cache
         uses: actions/cache/restore@v5
         with:
           path: C:/vcpkg-binary-cache
-          key: ${{ runner.os }}-vcpkg-bin-${{ env.VCPKG_DEFAULT_TRIPLET }}-${{ hashFiles('**/vcpkg.json', '**/vcpkg-configuration.json', 'vcpkg-overlay-ports/grpc/**', 'triplets/ci-x64-windows-release.cmake') }}
+          key: ${{ runner.os }}-vcpkg-bin-${{ env.VCPKG_DEFAULT_TRIPLET }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'vcpkg-overlay-ports/grpc/**', 'triplets/ci-x64-windows-release.cmake') }}-${{ steps.windows-toolchain.outputs.fingerprint }}
           restore-keys: |
             ${{ runner.os }}-vcpkg-bin-${{ env.VCPKG_DEFAULT_TRIPLET }}-
 
@@ -613,7 +628,7 @@ jobs:
         shell: pwsh
         run: |
           $sw = [System.Diagnostics.Stopwatch]::StartNew()
-          & "$env:VCPKG_ROOT/vcpkg.exe" install --triplet $env:VCPKG_DEFAULT_TRIPLET --host-triplet $env:VCPKG_HOST_TRIPLET --x-feature=signing --x-feature=asio
+          & "$env:VCPKG_ROOT/vcpkg.exe" install --triplet $env:VCPKG_DEFAULT_TRIPLET --host-triplet $env:VCPKG_HOST_TRIPLET "--x-install-root=$env:VCPKG_INSTALLED_DIR" --x-feature=signing --x-feature=asio
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $sw.Stop()
           "dependency_install_seconds=$([Math]::Round($sw.Elapsed.TotalSeconds, 2))" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -627,11 +642,7 @@ jobs:
         uses: actions/cache/save@v5
         with:
           path: C:/vcpkg-binary-cache
-          key: ${{ runner.os }}-vcpkg-bin-${{ env.VCPKG_DEFAULT_TRIPLET }}-${{ hashFiles('**/vcpkg.json', '**/vcpkg-configuration.json', 'vcpkg-overlay-ports/grpc/**', 'triplets/ci-x64-windows-release.cmake') }}
-
-      - name: Setup MSVC build environment
-        uses: ilammy/msvc-dev-cmd@v1
-
+          key: ${{ steps.windows-vcpkg-cache.outputs.cache-primary-key }}
 
       - name: Configure and build
         shell: pwsh
@@ -641,7 +652,8 @@ jobs:
           $toolchain = "$vcpkgRoot/scripts/buildsystems/vcpkg.cmake"
           $targetTriplet = $env:VCPKG_DEFAULT_TRIPLET
           $hostTriplet = $env:VCPKG_HOST_TRIPLET
-          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_TOOLCHAIN_FILE="$toolchain" "-DVCPKG_TARGET_TRIPLET=$targetTriplet" "-DVCPKG_HOST_TRIPLET=$hostTriplet" -DA2A_ENABLE_TESTING=ON -DA2A_ENABLE_SIGNING=ON -DA2A_ENABLE_ASIO=ON "-DVCPKG_MANIFEST_FEATURES=signing;asio"
+          cmake -S . -B build -G "Ninja Multi-Config" -DCMAKE_CONFIGURATION_TYPES=RelWithDebInfo -DCMAKE_TOOLCHAIN_FILE="$toolchain" "-DVCPKG_INSTALLED_DIR=$env:VCPKG_INSTALLED_DIR" -DVCPKG_MANIFEST_INSTALL=OFF "-DVCPKG_TARGET_TRIPLET=$targetTriplet" "-DVCPKG_HOST_TRIPLET=$hostTriplet" -DA2A_ENABLE_TESTING=ON -DA2A_ENABLE_SIGNING=ON -DA2A_ENABLE_ASIO=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build --config RelWithDebInfo --target curl_reactor_test curl_reactor_evidence --parallel
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -725,13 +737,12 @@ jobs:
 
       - name: Test
         shell: pwsh
-        # sut_entrypoints_test requires compile_commands.json, unavailable with Visual Studio.
         # performance_runner_script_test directly executes POSIX shell/Python scripts.
         # run_examples_script_test uses POSIX paths and executable shell-script fixtures.
         # All registered C++ tests and the remaining Python tests run; PostgreSQL is off by default.
         run: >-
           ctest --test-dir build -C RelWithDebInfo --output-on-failure --no-tests=error
-          -E "^(sut_entrypoints_test|performance_runner_script_test|run_examples_script_test)$"
+          -E "^(performance_runner_script_test|run_examples_script_test)$"
 
       - name: Windows transport performance smoke
         shell: pwsh

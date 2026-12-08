@@ -4,13 +4,18 @@ inputs:
   tsan:
     description: Build gRPC and Protobuf with the ThreadSanitizer ABI
     default: 'OFF'
+  require-cache:
+    description: Require gRPC binaries from an earlier job
+    default: 'false'
 runs:
   using: composite
   steps:
-    - uses: actions/cache@v5
+    - uses: actions/cache/restore@v5
+      id: grpc-cache
       with:
         path: ${{ runner.temp }}/a2a-grpc-${{ inputs.tsan }}
         key: ${{ runner.os }}-${{ runner.arch }}-ubuntu-24.04-grpc-${{ inputs.tsan }}-${{ hashFiles('cmake/GrpcVersion.cmake', 'cmake/InstallGrpc.cmake') }}
+        fail-on-cache-miss: ${{ inputs.require-cache }}
     - shell: bash
       env:
         A2A_GRPC_INSTALL_PREFIX: ${{ runner.temp }}/a2a-grpc-${{ inputs.tsan }}
@@ -18,3 +23,8 @@ runs:
       run: |
         A2A_GRPC_BUILD_JOBS="$(nproc)" ./scripts/install_build_deps.sh
         echo "CMAKE_PREFIX_PATH=$A2A_GRPC_INSTALL_PREFIX${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}" >> "$GITHUB_ENV"
+    - uses: actions/cache/save@v5
+      if: steps.grpc-cache.outputs.cache-hit != 'true'
+      with:
+        path: ${{ runner.temp }}/a2a-grpc-${{ inputs.tsan }}
+        key: ${{ steps.grpc-cache.outputs.cache-primary-key }}

@@ -42,6 +42,9 @@ From the repository root:
 
 This builds and installs the SDK, builds both tutorials as downstream projects, and runs the Job Application Assistant smoke flow. Customer Support Copilot is intentionally Docker-only because its Keycloak and ContextForge MCP infrastructure is part of the tutorial.
 
+The runner defaults to four build jobs. Set `CMAKE_BUILD_PARALLEL_LEVEL` to
+choose a different limit.
+
 ## Build the SDK for an individual Job Application run
 
 Both tutorials link the v0.6.0 SDK through the installed CMake package and use

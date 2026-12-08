@@ -6,6 +6,9 @@ on:
 jobs:
   host-smoke:
     runs-on: ubuntu-24.04
+    env:
+      CMAKE_GENERATOR: Ninja
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/install-linux-build-deps

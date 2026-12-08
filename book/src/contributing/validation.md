@@ -17,6 +17,10 @@ export CMAKE_PREFIX_PATH="$HOME/.local/a2a-deps/grpc${CMAKE_PREFIX_PATH:+:$CMAKE
 ```
 
 The verifier runs formatting, build, CTest and split clang-tidy profiles.
+Pull request CI runs the changed-file clang-tidy profile and skips it when
+the diff contains no C++ files. The full profiles also run on pushes to
+`main`, scheduled runs, and manual runs.
+
 For PostgreSQL, start a [local database](local-development.md) and set:
 
 ```bash

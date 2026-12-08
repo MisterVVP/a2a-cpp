@@ -166,7 +166,9 @@ requirements. Registered requirements without upstream fixtures remain
 ## CI evidence
 
 The [TCK workflow](https://github.com/MisterVVP/a2a-cpp/actions/workflows/tck.yml)
-uploads separate backend reports and logs. The release-branch run at
+prepares the pinned gRPC toolchain in a dependency job. Mandatory conformance
+restores that toolchain and runs with a 30-minute timeout. The workflow uploads
+separate backend reports and logs. The release-branch run at
 `2f9f06f` checked out the TCK commit documented above. Each of the four
 profiles passed 246 compatibility tests with 17 conditional skips.
 [Release-branch TCK artifact](https://github.com/MisterVVP/a2a-cpp/actions/runs/47300973394/artifacts/15824672111)
