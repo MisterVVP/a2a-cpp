@@ -1,7 +1,7 @@
 {
   "default-registry": {
     "kind": "builtin",
-    "baseline": "085a2c3559229d0f0828d8eabc5d8acecefef2ba"
+    "baseline": "e271ccb216a72003ac16d729c7e6e81ae6691ebe"
   },
   "overlay-ports": [
     "../../vcpkg-overlay-ports"
