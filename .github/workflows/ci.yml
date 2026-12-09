@@ -534,7 +534,8 @@ jobs:
       - uses: actions/checkout@v6
       - name: Install dependencies
         run: |
-          brew install cmake ninja openssl@3 curl simdjson
+          brew install bash cmake ninja openssl@3 curl simdjson
+          echo "$(brew --prefix bash)/bin" >> "$GITHUB_PATH"
           if [[ "${{ matrix.asio }}" == "ON" ]]; then
             brew install boost llvm
           fi
