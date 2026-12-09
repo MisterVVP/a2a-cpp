@@ -139,7 +139,7 @@ The repository includes an overlay port at `vcpkg-overlay-ports/a2a-cpp`. A down
 {
   "default-registry": {
     "kind": "builtin",
-    "baseline": "664933b8d385dfc01f4e0cdff4c7c74e71f6a740"
+    "baseline": "e271ccb216a72003ac16d729c7e6e81ae6691ebe"
   },
   "overlay-ports": [
     "path/to/a2a-cpp/vcpkg-overlay-ports"
@@ -158,8 +158,13 @@ A complete example is available in `examples/installed_package_consumer/`.
 The overlay builds static SDK libraries. On Windows, select a static-library
 triplet such as `x64-windows-static-md`.
 
-The overlay fetches SDK sources from reviewed release commit
-`2f9f06f74a8421f366d9ef8c2fba95c0ed572f38`. It can build the candidate before
+The pinned builtin registry provides gRPC 1.86.0 and Protobuf 7.36.2.
+Use the same registry baseline for the SDK and downstream consumers, including
+the host triplet that supplies the code generator. Only `a2a-cpp` requires an
+overlay port.
+
+The overlay fetches SDK sources from pinned commit
+`92dfbf9abcdd2e24c4a5060e253cd739a13b1536`. It can build the candidate before
 the release tag is published. To test changes in your local SDK sources, use
 [CMake installation](cmake.md#install-as-a-cmake-package).
 
@@ -213,7 +218,10 @@ target_link_libraries(my_a2a_app PRIVATE a2a::store_postgres)
 
 ## Classic mode smoke install
 
-For a direct overlay smoke test, run classic mode from a directory that does not contain a `vcpkg.json` manifest:
+For a direct overlay smoke test, run classic mode from a directory that does not
+contain a `vcpkg.json` manifest. Classic mode does not use a manifest baseline,
+so use a vcpkg checkout at the pinned baseline above or a newer checkout that
+supplies a compatible gRPC version:
 
 ```bash
 mkdir -p /tmp/a2a-vcpkg-smoke

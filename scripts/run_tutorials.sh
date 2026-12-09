@@ -4,6 +4,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 work="${A2A_TUTORIAL_BUILD_DIR:-${root}/build-tutorials}"
 prefix="${work}/install"
 pids=()
+export CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
 
 cleanup() {
   local pid
@@ -33,12 +34,12 @@ build_tutorial() {
   local source="${root}/examples/tutorials/${name}"
   local build="${work}/${name}"
   cmake -S "${source}" -B "${build}" -DCMAKE_PREFIX_PATH="${prefix}" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-  cmake --build "${build}" --parallel
+  cmake --build "${build}"
 }
 
 cmake -S "${root}" -B "${work}/sdk" -DA2A_ENABLE_TESTING=OFF -DA2A_BUILD_EXAMPLES=OFF \
   -DA2A_ENABLE_POSTGRES_STORE=OFF -DCMAKE_INSTALL_PREFIX="${prefix}"
-cmake --build "${work}/sdk" --parallel
+cmake --build "${work}/sdk"
 cmake --install "${work}/sdk"
 
 build_tutorial job_application_assistant

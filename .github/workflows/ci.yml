@@ -61,9 +61,9 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-      - name: Install deps
+      - uses: ./.github/actions/install-linux-build-deps
+      - name: Install clang-tidy and coverage tooling
         run: |
-          ./scripts/install_build_deps.sh
           # Clang 18 misanalyzes suspended Boost.Asio coroutine frames. Keep the
           # analyzer enabled and use Clang 19 without changing the build compiler.
           sudo apt-get install -y --no-install-recommends clang-tidy-19
@@ -94,9 +94,11 @@ jobs:
         run: cmake --build build -j"$(nproc)"
       - name: Test
         run: ctest --test-dir build --output-on-failure
-      - name: Run clang-tidy on changed files with fast profile
+      - name: Run clang-tidy on PR changes
         if: github.event_name == 'pull_request'
-        run: ./scripts/run_clang_tidy_changed.sh origin/${{ github.base_ref }} build
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: ./scripts/run_clang_tidy_changed.sh "$PR_BASE_SHA" build
       - name: Run clang-tidy on all source files with fast profile
         if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.clang_tidy_profile == 'split')
         run: ./scripts/run_clang_tidy.sh --profile split build
@@ -228,15 +230,14 @@ jobs:
       A2A_TEST_POSTGRES_DSN: postgresql://a2a:a2a@127.0.0.1:5432/a2a
     steps:
       - uses: actions/checkout@v6
-      - name: Install deps
-        run: ./scripts/install_build_deps.sh
+      - uses: ./.github/actions/install-linux-build-deps
       - name: Install async I/O dependencies
         run: |
           cmake -DA2A_BOOST_INSTALL_PREFIX=${{ runner.temp }}/a2a-deps -P cmake/InstallBoost.cmake
           cmake -DA2A_SIMDJSON_INSTALL_PREFIX=${{ runner.temp }}/a2a-deps -P cmake/InstallSimdjson.cmake
       - name: Run and report the performance matrix
         env:
-          CMAKE_PREFIX_PATH: ${{ runner.temp }}/a2a-deps
+          CMAKE_PREFIX_PATH: ${{ runner.temp }}/a2a-deps:${{ runner.temp }}/a2a-grpc-OFF
         run: |
           status=0
           ./scripts/run_performance_tests.sh --profile ci --report-dir perf-artifacts/normal || status=$?
@@ -273,8 +274,7 @@ jobs:
       A2A_TEST_POSTGRES_DSN: postgresql://a2a:a2a@127.0.0.1:5432/a2a
     steps:
       - uses: actions/checkout@v6
-      - name: Install deps
-        run: ./scripts/install_build_deps.sh
+      - uses: ./.github/actions/install-linux-build-deps
       - name: Run PostgreSQL tail validation profile
         run: >-
           ./scripts/run_performance_tests.sh --profile postgres-tail
@@ -321,9 +321,9 @@ jobs:
       A2A_BENCHMARK_THREADS: 4
     steps:
       - uses: actions/checkout@v6
-      - name: Install deps
+      - uses: ./.github/actions/install-linux-build-deps
+      - name: Install Go
         run: |
-          ./scripts/install_build_deps.sh
           sudo apt-get install -y --no-install-recommends golang-go
       - name: Configure benchmark build
         run: |
@@ -382,18 +382,24 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-      - name: Install deps
-        run: ./scripts/install_build_deps.sh
+      - uses: ./.github/actions/install-linux-build-deps
+      - name: Build example apps with a shared SDK
+        run: |
+          cmake -S examples/fetch_content_consumer -B build-examples -G Ninja \
+            "-DA2A_CPP_GIT_REPOSITORY=file://$GITHUB_WORKSPACE" \
+            "-DA2A_CPP_GIT_TAG=$GITHUB_SHA" \
+            '-DA2A_EXAMPLE_APPS=hello_agent;simple_client;rest_server;json_rpc_server;grpc_server;streaming_client;streaming_server;push_notifications;auth_policy_server'
+          cmake --build build-examples --parallel "$(nproc)"
       - name: Run example apps smoke
-        run: ./scripts/run_examples.sh build-examples
+        run: ctest --test-dir build-examples --output-on-failure --no-tests=error
 
   coverage:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-      - name: Install deps
+      - uses: ./.github/actions/install-linux-build-deps
+      - name: Install coverage tooling
         run: |
-          ./scripts/install_build_deps.sh
           python3 -m pip install --upgrade gcovr
       - name: Coverage gate
         run: ./scripts/run_coverage.sh
@@ -407,9 +413,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-      - name: Install deps
+      - uses: ./.github/actions/install-linux-build-deps
+      - name: Install Clang
         run: |
-          ./scripts/install_build_deps.sh
           sudo apt-get install -y --no-install-recommends clang
       - name: Install pinned Boost.Asio dependencies
         run: >-
@@ -424,13 +430,19 @@ jobs:
   thread-sanitizer:
     name: ThreadSanitizer focused concurrency tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
-      - name: Install deps
+      - name: Install Clang
         run: |
-          ./scripts/install_build_deps.sh
+          sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang
+      - uses: ./.github/actions/install-linux-build-deps
+        with:
+          tsan: 'ON'
+        env:
+          CC: clang
+          CXX: clang++
       - name: Install pinned Boost.Asio dependencies
         run: >-
           cmake -DA2A_BOOST_INSTALL_PREFIX=${{ runner.temp }}/a2a-boost
@@ -438,16 +450,16 @@ jobs:
       - name: Run focused ThreadSanitizer profile
         env:
           A2A_TSAN_ASIO: "ON"
-          CMAKE_PREFIX_PATH: ${{ runner.temp }}/a2a-boost
+          CMAKE_PREFIX_PATH: ${{ runner.temp }}/a2a-boost:${{ runner.temp }}/a2a-grpc-ON
         run: ./scripts/run_thread_sanitizer.sh
 
   python-cross-sdk-interop:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-      - name: Install deps
+      - uses: ./.github/actions/install-linux-build-deps
+      - name: Install Python gRPC tools
         run: |
-          ./scripts/install_build_deps.sh
           sudo apt-get install -y --no-install-recommends python3-grpcio python3-grpc-tools
       - name: Run pinned Python cross-SDK interop
         env:
@@ -459,12 +471,14 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-      - name: Install deps
+      - uses: ./.github/actions/install-linux-build-deps
+      - name: Install Python gRPC tools
         run: |
-          ./scripts/install_build_deps.sh
-          sudo apt-get install -y --no-install-recommends python3-grpcio python3-grpc-tools
+          sudo apt-get install -y --no-install-recommends python3-grpcio libprotobuf-dev protobuf-compiler protobuf-compiler-grpc
       - name: Run mixed-runtime interop (Python server -> C++ client)
         env:
+          PROTOC: /usr/bin/protoc
+          PY_BIN: /usr/bin/python3
           SCENARIO: python-server-cpp-client
         run: ./scripts/run_mixed_runtime_interop.sh
 
@@ -472,12 +486,14 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-      - name: Install deps
+      - uses: ./.github/actions/install-linux-build-deps
+      - name: Install Python gRPC tools
         run: |
-          ./scripts/install_build_deps.sh
-          sudo apt-get install -y --no-install-recommends python3-grpcio python3-grpc-tools
+          sudo apt-get install -y --no-install-recommends python3-grpcio libprotobuf-dev protobuf-compiler protobuf-compiler-grpc
       - name: Run mixed-runtime interop (C++ server -> Python client)
         env:
+          PROTOC: /usr/bin/protoc
+          PY_BIN: /usr/bin/python3
           SCENARIO: cpp-server-python-client
         run: ./scripts/run_mixed_runtime_interop.sh
 
@@ -488,8 +504,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Install dependencies
-        run: ./scripts/install_build_deps.sh
+      - uses: ./.github/actions/install-linux-build-deps
 
       - name: Run HTTP SSE interoperability fixtures
         run: ./scripts/run_http_sse_interop.sh
@@ -519,28 +534,35 @@ jobs:
       - uses: actions/checkout@v6
       - name: Install dependencies
         run: |
-          brew install cmake ninja protobuf grpc re2 abseil curl simdjson
+          brew install bash cmake ninja openssl@3 curl simdjson
+          echo "$(brew --prefix bash)/bin" >> "$GITHUB_PATH"
           if [[ "${{ matrix.asio }}" == "ON" ]]; then
             brew install boost llvm
           fi
+      - uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/a2a-grpc
+          key: macos-15-${{ runner.arch }}-grpc-asio-${{ matrix.asio }}-${{ hashFiles('cmake/GrpcVersion.cmake', 'cmake/InstallGrpc.cmake') }}
       - name: Configure and build
         run: |
-          cmake_args=()
           if [[ "${{ matrix.asio }}" == "ON" ]]; then
             llvm_prefix="$(brew --prefix llvm)"
             # Imported dependencies add SDK C headers with -isystem; libc++ wrappers must precede them.
-            cmake_args+=(
-              "-DCMAKE_CXX_COMPILER=${llvm_prefix}/bin/clang++"
-              "-DCMAKE_CXX_FLAGS=-nostdinc++ -I${llvm_prefix}/include/c++/v1 -D_LIBCPP_DISABLE_AVAILABILITY"
-              "-DCMAKE_EXE_LINKER_FLAGS=-L${llvm_prefix}/lib/c++ -L${llvm_prefix}/lib/unwind -Wl,-rpath,${llvm_prefix}/lib/c++ -Wl,-rpath,${llvm_prefix}/lib/unwind -lunwind"
-            )
+            export CC="$llvm_prefix/bin/clang" CXX="$llvm_prefix/bin/clang++"
+            export CXXFLAGS="-nostdinc++ -I${llvm_prefix}/include/c++/v1 -D_LIBCPP_DISABLE_AVAILABILITY"
+            export LDFLAGS="-L${llvm_prefix}/lib/c++ -L${llvm_prefix}/lib/unwind -Wl,-rpath,${llvm_prefix}/lib/c++ -Wl,-rpath,${llvm_prefix}/lib/unwind -lunwind"
           fi
+          grpc_prefix="$RUNNER_TEMP/a2a-grpc"
+          openssl_prefix="$(brew --prefix openssl@3)"
+          CMAKE_PREFIX_PATH="$openssl_prefix" cmake \
+            "-DA2A_GRPC_INSTALL_PREFIX=$grpc_prefix" \
+            "-DA2A_GRPC_BUILD_JOBS=$(sysctl -n hw.logicalcpu)" \
+            -P cmake/InstallGrpc.cmake
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DA2A_ENABLE_ASIO=${{ matrix.asio }} \
             -DA2A_ENABLE_TESTING=ON \
-            -DCMAKE_PREFIX_PATH="$(brew --prefix);$(brew --prefix curl)" \
-            "${cmake_args[@]}"
+            -DCMAKE_PREFIX_PATH="$grpc_prefix;$openssl_prefix;$(brew --prefix);$(brew --prefix curl)"
           cmake --build build --parallel
       - name: Test
         run: ctest --test-dir build --output-on-failure --no-tests=error
@@ -553,6 +575,7 @@ jobs:
       VCPKG_DEFAULT_TRIPLET: ci-x64-windows-release
       VCPKG_HOST_TRIPLET: ci-x64-windows-release
       VCPKG_OVERLAY_TRIPLETS: ${{ github.workspace }}/triplets
+      VCPKG_INSTALLED_DIR: ${{ github.workspace }}/build/vcpkg_installed
       VCPKG_BINARY_SOURCES: clear;files,C:/vcpkg-binary-cache,readwrite
     steps:
       - uses: actions/checkout@v6
@@ -560,9 +583,16 @@ jobs:
       - name: Setup vcpkg
         shell: pwsh
         run: |
-          if (-not (Test-Path $env:VCPKG_ROOT)) {
-            git clone https://github.com/microsoft/vcpkg.git $env:VCPKG_ROOT
+          $baseline = (Get-Content vcpkg.json -Raw | ConvertFrom-Json).'builtin-baseline'
+          if (-not (Test-Path "$env:VCPKG_ROOT/.git")) {
+            git clone --filter=blob:none --no-checkout https://github.com/microsoft/vcpkg.git $env:VCPKG_ROOT
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+          git -C $env:VCPKG_ROOT config core.longpaths true
+          git -C $env:VCPKG_ROOT fetch --no-tags --filter=blob:none origin $baseline
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C $env:VCPKG_ROOT checkout --detach $baseline
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$env:VCPKG_ROOT/bootstrap-vcpkg.bat"
 
 
@@ -574,12 +604,24 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-vcpkg-downloads-
 
+      - name: Setup MSVC build environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Fingerprint the Windows toolchain
+        id: windows-toolchain
+        shell: pwsh
+        run: |
+          $compiler = (Get-Command cl.exe -ErrorAction Stop).Source
+          $compilerHash = (Get-FileHash $compiler -Algorithm SHA256).Hash
+          $sdkVersion = $env:WindowsSDKVersion.TrimEnd('\')
+          "fingerprint=$compilerHash-$sdkVersion" >> $env:GITHUB_OUTPUT
+
       - name: Restore vcpkg binary cache
         id: windows-vcpkg-cache
         uses: actions/cache/restore@v5
         with:
           path: C:/vcpkg-binary-cache
-          key: ${{ runner.os }}-vcpkg-bin-${{ env.VCPKG_DEFAULT_TRIPLET }}-${{ hashFiles('**/vcpkg.json', '**/vcpkg-configuration.json', 'triplets/ci-x64-windows-release.cmake') }}
+          key: ${{ runner.os }}-vcpkg-bin-${{ env.VCPKG_DEFAULT_TRIPLET }}-${{ hashFiles('vcpkg.json', 'triplets/ci-x64-windows-release.cmake') }}-${{ steps.windows-toolchain.outputs.fingerprint }}
           restore-keys: |
             ${{ runner.os }}-vcpkg-bin-${{ env.VCPKG_DEFAULT_TRIPLET }}-
 
@@ -587,7 +629,7 @@ jobs:
         shell: pwsh
         run: |
           $sw = [System.Diagnostics.Stopwatch]::StartNew()
-          & "$env:VCPKG_ROOT/vcpkg.exe" install --triplet $env:VCPKG_DEFAULT_TRIPLET --host-triplet $env:VCPKG_HOST_TRIPLET --x-feature=signing --x-feature=asio
+          & "$env:VCPKG_ROOT/vcpkg.exe" install --triplet $env:VCPKG_DEFAULT_TRIPLET --host-triplet $env:VCPKG_HOST_TRIPLET "--x-install-root=$env:VCPKG_INSTALLED_DIR" --x-feature=signing --x-feature=asio
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $sw.Stop()
           "dependency_install_seconds=$([Math]::Round($sw.Elapsed.TotalSeconds, 2))" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -601,11 +643,7 @@ jobs:
         uses: actions/cache/save@v5
         with:
           path: C:/vcpkg-binary-cache
-          key: ${{ runner.os }}-vcpkg-bin-${{ env.VCPKG_DEFAULT_TRIPLET }}-${{ hashFiles('**/vcpkg.json', '**/vcpkg-configuration.json', 'triplets/ci-x64-windows-release.cmake') }}
-
-      - name: Setup MSVC build environment
-        uses: ilammy/msvc-dev-cmd@v1
-
+          key: ${{ steps.windows-vcpkg-cache.outputs.cache-primary-key }}
 
       - name: Configure and build
         shell: pwsh
@@ -615,7 +653,8 @@ jobs:
           $toolchain = "$vcpkgRoot/scripts/buildsystems/vcpkg.cmake"
           $targetTriplet = $env:VCPKG_DEFAULT_TRIPLET
           $hostTriplet = $env:VCPKG_HOST_TRIPLET
-          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_TOOLCHAIN_FILE="$toolchain" "-DVCPKG_TARGET_TRIPLET=$targetTriplet" "-DVCPKG_HOST_TRIPLET=$hostTriplet" -DA2A_ENABLE_TESTING=ON -DA2A_ENABLE_SIGNING=ON -DA2A_ENABLE_ASIO=ON "-DVCPKG_MANIFEST_FEATURES=signing;asio"
+          cmake -S . -B build -G "Ninja Multi-Config" -DCMAKE_CONFIGURATION_TYPES=RelWithDebInfo -DCMAKE_TOOLCHAIN_FILE="$toolchain" "-DVCPKG_INSTALLED_DIR=$env:VCPKG_INSTALLED_DIR" -DVCPKG_MANIFEST_INSTALL=OFF "-DVCPKG_TARGET_TRIPLET=$targetTriplet" "-DVCPKG_HOST_TRIPLET=$hostTriplet" -DA2A_ENABLE_TESTING=ON -DA2A_ENABLE_SIGNING=ON -DA2A_ENABLE_ASIO=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build --config RelWithDebInfo --target curl_reactor_test curl_reactor_evidence --parallel
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -699,13 +738,12 @@ jobs:
 
       - name: Test
         shell: pwsh
-        # sut_entrypoints_test requires compile_commands.json, unavailable with Visual Studio.
         # performance_runner_script_test directly executes POSIX shell/Python scripts.
         # run_examples_script_test uses POSIX paths and executable shell-script fixtures.
         # All registered C++ tests and the remaining Python tests run; PostgreSQL is off by default.
         run: >-
           ctest --test-dir build -C RelWithDebInfo --output-on-failure --no-tests=error
-          -E "^(sut_entrypoints_test|performance_runner_script_test|run_examples_script_test)$"
+          -E "^(performance_runner_script_test|run_examples_script_test)$"
 
       - name: Windows transport performance smoke
         shell: pwsh

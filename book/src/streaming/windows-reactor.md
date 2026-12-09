@@ -84,7 +84,7 @@ lifetime and completion arbitration remain shared across platforms. Linux's
 
 ### Build and test on Windows
 
-Install Visual Studio 2022 with **Desktop development with C++**, CMake, Git,
+Install Visual Studio 2022 with **Desktop development with C++**, CMake, Ninja, Git,
 and Python 3. Run these commands from the repository in Developer PowerShell for
 VS 2022. PowerShell 7 is recommended. Select your vcpkg installation; the first
 CMake configure installs its pinned manifest dependencies.
@@ -96,7 +96,7 @@ if (-not (Test-Path "$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake")) {
 }
 & "$env:VCPKG_ROOT/bootstrap-vcpkg.bat"
 
-cmake -S . -B build-windows -G 'Visual Studio 17 2022' -A x64 `
+cmake -S . -B build-windows -G 'Ninja Multi-Config' -DCMAKE_CONFIGURATION_TYPES=RelWithDebInfo `
     "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
     "-DVCPKG_OVERLAY_TRIPLETS=$PWD/triplets" `
     -DVCPKG_TARGET_TRIPLET=ci-x64-windows-release `
@@ -121,11 +121,13 @@ To run the complete SDK suite with the same platform exclusions as Windows CI:
 ```powershell
 cmake --build build-windows --config RelWithDebInfo --parallel
 ctest --test-dir build-windows -C RelWithDebInfo --output-on-failure --no-tests=error `
-    -E '^(sut_entrypoints_test|performance_runner_script_test|run_examples_script_test)$'
+    -E '^(performance_runner_script_test|run_examples_script_test)$'
 ```
 
-The excluded script fixtures require POSIX tooling or `compile_commands.json`,
-which the Visual Studio generator does not produce. TCK compliance is separate.
+The excluded script fixtures require POSIX tooling. TCK compliance is separate.
+Windows CI installs vcpkg dependencies once into the build directory before
+configuring CMake. The binary cache uses the MSVC compiler and Windows SDK
+version so it can retain rebuilt packages after a toolchain update.
 
 ### Compare the native and fallback reactors
 

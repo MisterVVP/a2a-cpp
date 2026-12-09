@@ -46,6 +46,11 @@ Run selected apps:
 ```bash
 ./scripts/run_examples.sh hello_agent streaming_server push_notifications
 ```
+
+Set `A2A_EXAMPLE_APPS` to a semicolon-separated list in the FetchContent
+consumer to build several apps against one SDK build. Run the registered
+smoke tests with CTest.
+
 ## Learning paths
 
 `apps/` contains focused, deterministic capability examples. `tutorials/` contains realistic, separately deployable multi-process applications that consume the installed public SDK. The recommended path is `hello_agent`, then either the Job Application Assistant or Customer Support Copilot, then the streaming client/server examples.

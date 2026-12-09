@@ -21,10 +21,9 @@ Install these tools before configuring the repository:
 
 - CMake 3.25 or newer.
 - A C++20 compiler: GCC, Clang, AppleClang, or Visual Studio 2022.
-- Protobuf with `protoc`.
+- gRPC C++ 1.86.0 or newer with `grpc_cpp_plugin`, plus its matching Protobuf
+  and Abseil CMake packages and the corresponding `protoc`.
 - simdjson 3.0 or newer (required even with signing disabled).
-- gRPC C++ with `grpc_cpp_plugin`. Windows requires gRPC 1.38 or newer;
-  earlier versions cannot drive native client streaming callbacks on Windows.
 - libcurl when using the built-in HTTP, JSON-RPC, or SSE clients.
 - `clang-format` and `clang-tidy` for contributor validation.
 - Optional: Doxygen for API reference generation.
@@ -34,12 +33,16 @@ Install these tools before configuring the repository:
 
 ```bash
 ./scripts/install_build_deps.sh
+export CMAKE_PREFIX_PATH="$HOME/.local/a2a-deps/grpc${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
 cmake --version
 ```
 
-The automatic installer supports Debian 12+ and Ubuntu 24.04+, whose packages
-provide simdjson 3.0+ and CMake 3.25+. It rejects older releases before installing
-packages.
+The installer supports Debian 12+ and Ubuntu 24.04+. It installs build tools and
+system libraries with apt, then builds gRPC 1.86.0 with the upstream release's
+Protobuf, Abseil, RE2, and c-ares revisions. The default prefix is
+`$HOME/.local/a2a-deps/grpc`. Set `A2A_GRPC_INSTALL_PREFIX` to install elsewhere
+and use that prefix in `CMAKE_PREFIX_PATH`. Set `A2A_GRPC_BUILD_JOBS` to change the
+dependency build's default parallelism of two jobs.
 
 On older releases or other distributions, install the prerequisites above manually.
 Ubuntu 22.04 and Debian 11 package simdjson versions below 3.0; build a compatible
@@ -63,7 +66,18 @@ The same script also supports Windows when run from Git Bash.
 ### macOS
 
 ```bash
-brew install cmake ninja protobuf grpc re2 abseil curl simdjson
+brew install cmake ninja grpc curl simdjson
+```
+
+If Homebrew supplies gRPC older than 1.86.0, build the pinned dependency stack
+with the same installer used by the macOS CI job:
+
+```bash
+brew install cmake ninja openssl@3 curl simdjson
+CMAKE_PREFIX_PATH="$(brew --prefix openssl@3)" cmake \
+  -DA2A_GRPC_INSTALL_PREFIX="$HOME/.local/a2a-deps/grpc" \
+  -P cmake/InstallGrpc.cmake
+export CMAKE_PREFIX_PATH="$HOME/.local/a2a-deps/grpc${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
 ```
 
 When enabling PostgreSQL-backed stores, also install the PostgreSQL client package:
@@ -101,10 +115,10 @@ cmake -S . -B build \
 On macOS, use the same Homebrew prefixes validated by CI:
 
 ```bash
+CMAKE_PREFIX_PATH="${CMAKE_PREFIX_PATH:+$CMAKE_PREFIX_PATH:}$(brew --prefix):$(brew --prefix curl)" \
 cmake -S . -B build -G Ninja \
   -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-  -DCMAKE_PREFIX_PATH="$(brew --prefix);$(brew --prefix curl)"
+  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 ```
 
 When `A2A_ENABLE_POSTGRES_STORE=ON`, append `$(brew --prefix libpq)` to `CMAKE_PREFIX_PATH`.

@@ -10,6 +10,8 @@ example runner:
 
 ```bash
 ./scripts/install_build_deps.sh
+# On Debian or Ubuntu
+export CMAKE_PREFIX_PATH="$HOME/.local/a2a-deps/grpc${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
 ```
 
 ## 2. Run the smallest end-to-end example

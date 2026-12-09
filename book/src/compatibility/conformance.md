@@ -85,12 +85,21 @@ with zero errors.
 
 The SDK signing checks separately cover RFC 8785 canonicalization and verify
 that invalid JSON literals in an Agent Card are rejected before key resolution.
-The existing vcpkg registry baseline lists gRPC 1.81.1. Published gRPC advisory
-ranges include this version for C++ memory exhaustion, xDS routing, and
-Channelz v2. The Channelz advisory requires the application to expose the
-optional service, which the SDK does not activate. Vulnerability exposure
-depends on the resolved package and enabled features.
-[Registry baseline](https://github.com/microsoft/vcpkg/blob/664933b8d385dfc01f4e0cdff4c7c74e71f6a740/versions/baseline.json) · [C++ advisory](https://github.com/grpc/grpc/security/advisories/GHSA-hf3w-6hpw-qp67) · [xDS advisory](https://github.com/grpc/grpc/security/advisories/GHSA-v2cv-hgj4-927q) · [Channelz advisory](https://github.com/grpc/grpc/security/advisories/GHSA-mp3j-8555-cjpj)
+
+The `v0.6.0` gRPC 1.86.0 minimum includes upstream fixes for C++ memory
+exhaustion, xDS host-based routing and authorization, and Channelz v2. Channelz
+exposure requires the application to activate and expose that optional service.
+The SDK does not activate it. The release also updates gRPC's bundled trust roots.
+[gRPC release](https://github.com/grpc/grpc/releases/tag/v1.86.0) · [C++ advisory](https://github.com/grpc/grpc/security/advisories/GHSA-hf3w-6hpw-qp67) · [xDS advisory](https://github.com/grpc/grpc/security/advisories/GHSA-v2cv-hgj4-927q) · [Channelz advisory](https://github.com/grpc/grpc/security/advisories/GHSA-mp3j-8555-cjpj)
+
+Both Linux binding-equivalence tests reproduced `ref_counted.h:183` with gRPC
+1.51.1. The independent callback reproducer traces the assertion through
+`CallbackAlternativeCQ`. Upstream replaced that queue with its EventEngine-backed
+callback completion queue. The dependency upgrade preserves the SDK's callback
+and transport lifecycle. With gRPC 1.86.0, both binding-equivalence tests passed
+100 consecutive Linux repetitions using `ctest -L binding_equivalence --repeat
+until-fail:100`.
+[Upstream change](https://github.com/grpc/grpc/pull/37933) · [Independent report](https://stackoverflow.com/questions/79701086/when-is-it-safe-to-drop-grpc-stub-and-channel-in-c-callback-api)
 
 ## Reproduce the upstream suite
 
@@ -157,7 +166,9 @@ requirements. Registered requirements without upstream fixtures remain
 ## CI evidence
 
 The [TCK workflow](https://github.com/MisterVVP/a2a-cpp/actions/workflows/tck.yml)
-uploads separate backend reports and logs. The release-branch run at
+prepares the pinned gRPC toolchain in a dependency job. Mandatory conformance
+restores that toolchain and runs with a 30-minute timeout. The workflow uploads
+separate backend reports and logs. The release-branch run at
 `2f9f06f` checked out the TCK commit documented above. Each of the four
 profiles passed 246 compatibility tests with 17 conditional skips.
 [Release-branch TCK artifact](https://github.com/MisterVVP/a2a-cpp/actions/runs/47300973394/artifacts/15824672111)

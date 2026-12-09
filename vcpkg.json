@@ -7,7 +7,7 @@
     "protobuf",
     {
       "name": "grpc",
-      "version>=": "1.41.0"
+      "version>=": "1.86.0"
     },
     "curl",
     {
@@ -42,7 +42,7 @@
       ]
     }
   },
-  "builtin-baseline": "664933b8d385dfc01f4e0cdff4c7c74e71f6a740",
+  "builtin-baseline": "e271ccb216a72003ac16d729c7e6e81ae6691ebe",
   "homepage": "https://mistervvp.github.io/a2a-cpp/",
   "overrides": [
     {

@@ -34,7 +34,7 @@ notifications, authentication hooks, and HTTP+JSON, JSON-RPC, and gRPC transport
 
 - CMake 3.25 or newer.
 - A C++20 compiler: GCC, Clang, AppleClang, or Visual Studio 2022.
-- Protobuf and gRPC C++.
+- gRPC C++ 1.86.0+ and its matching Protobuf and Abseil packages.
 - libcurl for built-in HTTP+JSON, JSON-RPC, and SSE clients.
 - simdjson 3.0+ for SDK JSON parsing.
 - Boost 1.92.0+ only for `A2A_ENABLE_ASIO=ON` / the overlay `asio` feature.
@@ -51,6 +51,8 @@ On Debian, Ubuntu, or Windows Git Bash:
 git clone --branch release/v0.6.0 https://github.com/MisterVVP/a2a-cpp.git
 cd a2a-cpp
 ./scripts/install_build_deps.sh
+# On Debian or Ubuntu
+export CMAKE_PREFIX_PATH="$HOME/.local/a2a-deps/grpc${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
 ./scripts/run_examples.sh build-example hello_agent
 ```
 

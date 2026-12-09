@@ -35,8 +35,7 @@ jobs:
           languages: ${{ matrix.language }}
           build-mode: manual
 
-      - name: Install build dependencies
-        run: ./scripts/install_build_deps.sh
+      - uses: ./.github/actions/install-linux-build-deps
 
       - name: Build
         run: |

@@ -16,9 +16,8 @@ set(A2A_PROTO_INCLUDE_ARGS
   "--proto_path=${A2A_GOOGLEAPIS_PROTO_ROOT}"
 )
 
-foreach(PROTOBUF_INCLUDE_DIR IN LISTS Protobuf_INCLUDE_DIRS)
-  list(APPEND A2A_PROTO_INCLUDE_ARGS "--proto_path=${PROTOBUF_INCLUDE_DIR}")
-endforeach()
+list(APPEND A2A_PROTO_INCLUDE_ARGS
+  "--proto_path=$<JOIN:$<REMOVE_DUPLICATES:$<TARGET_PROPERTY:protobuf::libprotobuf,INTERFACE_INCLUDE_DIRECTORIES>>,$<SEMICOLON>--proto_path=>")
 
 set(A2A_PROTO_SRCS
   "${A2A_GENERATED_DIR}/a2a/v1/a2a.pb.cc"
@@ -53,6 +52,7 @@ add_custom_command(
     ${A2A_GOOGLE_API_PROTO_FILES}
     protobuf::protoc
   COMMENT "Generating protobuf C++ sources"
+  COMMAND_EXPAND_LISTS
   VERBATIM
 )
 
@@ -76,6 +76,7 @@ add_custom_command(
     gRPC::grpc_cpp_plugin
     ${A2A_PROTO_SRCS}
   COMMENT "Generating gRPC C++ sources from ${A2A_PROTO_FILE}"
+  COMMAND_EXPAND_LISTS
   VERBATIM
 )
 
@@ -89,12 +90,6 @@ add_library(a2a_proto_generated STATIC
 )
 add_library(a2a::proto_generated ALIAS a2a_proto_generated)
 set_target_properties(a2a_proto_generated PROPERTIES EXPORT_NAME proto_generated)
-
-# gRPC 1.33 requires this opt-in for the stable callback service/client names.
-# Export it so installed consumers see the same generated API as the SDK.
-if(gRPC_VERSION VERSION_LESS 1.38)
-  target_compile_definitions(a2a_proto_generated PUBLIC GRPC_CALLBACK_API_NONEXPERIMENTAL=1)
-endif()
 
 target_link_libraries(a2a_proto_generated
   PUBLIC

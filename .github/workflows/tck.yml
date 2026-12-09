@@ -24,10 +24,19 @@ env:
   A2A_TCK_POSTGRES_POOL_SIZE: "64"
 
 jobs:
+  prepare-tck-dependencies:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/install-linux-build-deps
+
   mandatory-conformance:
     name: mandatory-conformance
+    needs: prepare-tck-dependencies
+    if: always() && !cancelled()
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:16
@@ -43,12 +52,18 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     steps:
+      - name: Require prepared dependencies
+        if: needs.prepare-tck-dependencies.result != 'success'
+        run: exit 1
+
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Install dependencies
+      - uses: ./.github/actions/install-linux-build-deps
+        with:
+          require-cache: 'true'
+      - name: Install TCK and security test tooling
         run: |
-          ./scripts/install_build_deps.sh
           ./scripts/install_security_test_deps.sh
           sudo apt-get install -y --no-install-recommends libpq-dev netcat-openbsd jq python3-venv nodejs npm postgresql-client
 
@@ -142,7 +157,7 @@ jobs:
         continue-on-error: true
         env:
           SUT_TARGET: tck_async_sut
-          CMAKE_PREFIX_PATH: ${{ runner.temp }}/a2a-boost
+          CMAKE_PREFIX_PATH: ${{ runner.temp }}/a2a-boost:${{ runner.temp }}/a2a-grpc-OFF
           A2A_TCK_TRANSPORTS: ${{ env.TCK_TRANSPORTS }}
           A2A_TCK_POSTGRES_SCHEMA: tck_async_postgres
           TCK_SUT_ENDPOINT: ${{ env.SUT_HOST }}:${{ env.SUT_PORT }}

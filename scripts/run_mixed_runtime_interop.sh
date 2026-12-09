@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 BUILD_DIR=${BUILD_DIR:-"${ROOT}/build-mixed-interop"}
 PY_BIN=${PY_BIN:-python3}
+PROTOC=${PROTOC:-protoc}
 PORT1=50171
 PORT2=50172
 SCENARIO=${SCENARIO:-both}
@@ -22,7 +23,7 @@ if ! command -v grpc_python_plugin >/dev/null 2>&1; then
   exit 1
 fi
 
-protoc \
+"${PROTOC}" \
   -I "${ROOT}/proto" \
   -I "${ROOT}/third_party/googleapis" \
   --experimental_allow_proto3_optional \
@@ -32,7 +33,7 @@ protoc \
   "${ROOT}/third_party/googleapis/google/api/field_behavior.proto" \
   "${ROOT}/third_party/googleapis/google/api/http.proto"
 
-protoc \
+"${PROTOC}" \
   -I "${ROOT}/proto" \
   -I "${ROOT}/third_party/googleapis" \
   --experimental_allow_proto3_optional \

@@ -48,6 +48,10 @@ used to reach that concurrency.
 
 ### Migration and breaking changes
 
+Build the SDK with gRPC C++ 1.86.0 or newer and the matching Protobuf and Abseil
+packages. This gRPC release ships the EventEngine-backed callback completion
+queue and includes upstream security fixes. [Installation and build](getting-started/installation.md) · [gRPC advisory coverage](compatibility/conformance.md#async-reliability-evidence)
+
 `ListTasks` replaces numeric offsets with opaque, versioned cursors and orders
 tasks by storage update time descending, then task ID descending. Restart old
 pagination sequences with an empty token. Custom stores used with secured

@@ -8,10 +8,8 @@ endif()
 
 find_dependency(simdjson @simdjson_VERSION@ CONFIG)
 find_dependency(Threads)
-find_dependency(gRPC CONFIG)
-if(NOT TARGET protobuf::libprotobuf)
-  find_dependency(Protobuf)
-endif()
+find_dependency(Protobuf @Protobuf_VERSION@ EXACT CONFIG)
+find_dependency(gRPC @gRPC_VERSION@ EXACT CONFIG)
 
 set(A2A_CPP_HAS_LIBCURL "@A2A_HAS_LIBCURL@")
 if(A2A_CPP_HAS_LIBCURL)

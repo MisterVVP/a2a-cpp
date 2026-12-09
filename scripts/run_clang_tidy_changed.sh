@@ -28,16 +28,6 @@ if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
   exit 0
 fi
 
-if ! command -v clang-tidy >/dev/null 2>&1; then
-  echo "clang-tidy is required but not installed." >&2
-  exit 1
-fi
-
-if [[ ! -f "${BUILD_DIR}/compile_commands.json" ]]; then
-  fallback_to_full_source_lint "Missing ${BUILD_DIR}/compile_commands.json; changed-file analysis requires the compile database."
-  exit $?
-fi
-
 if ! git rev-parse --verify --quiet "${BASE_REF}^{commit}" >/dev/null; then
   fallback_to_full_source_lint "Base ref '${BASE_REF}' cannot be resolved."
   exit $?
@@ -54,7 +44,17 @@ mapfile -t changed_cpp_files < <(
 )
 
 if [[ ${#changed_cpp_files[@]} -eq 0 ]]; then
-  fallback_to_full_source_lint "No changed C++ files found relative to '${BASE_REF}'."
+  echo "[run_clang_tidy_changed] No changed C++ files found relative to '${BASE_REF}'."
+  exit 0
+fi
+
+if ! command -v clang-tidy >/dev/null 2>&1; then
+  echo "clang-tidy is required but not installed." >&2
+  exit 1
+fi
+
+if [[ ! -f "${BUILD_DIR}/compile_commands.json" ]]; then
+  fallback_to_full_source_lint "Missing ${BUILD_DIR}/compile_commands.json; changed-file analysis requires the compile database."
   exit $?
 fi
 
