@@ -1,7 +1,9 @@
 FROM alpine:3.22 AS dependencies
 RUN apk add --no-cache build-base ca-certificates cmake curl-dev git linux-headers ninja openssl-dev simdjson-dev simdjson-static zlib-dev
 COPY cmake/GrpcVersion.cmake cmake/InstallGrpc.cmake /dependency-scripts/
-RUN cmake -DA2A_GRPC_INSTALL_PREFIX=/grpc "-DA2A_GRPC_BUILD_JOBS=$(nproc)" -P /dependency-scripts/InstallGrpc.cmake \
+COPY examples/tutorials/docker-grpc-toolchain.cmake /dependency-scripts/
+RUN CMAKE_TOOLCHAIN_FILE=/dependency-scripts/docker-grpc-toolchain.cmake \
+    cmake -DA2A_GRPC_INSTALL_PREFIX=/grpc "-DA2A_GRPC_BUILD_JOBS=$(nproc)" -P /dependency-scripts/InstallGrpc.cmake \
     && rm -rf /grpc-source-* /grpc-build-*
 FROM dependencies AS build
 ENV CMAKE_PREFIX_PATH=/grpc

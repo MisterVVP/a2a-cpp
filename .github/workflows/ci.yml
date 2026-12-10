@@ -565,17 +565,21 @@ jobs:
 
   macos-build:
     name: ${{ matrix.asio == 'OFF' && 'macos-build' || 'macos-asio-build' }}
-    # Keep non-Asio coverage on Intel, separate from the constrained ARM runner pool.
-    runs-on: ${{ matrix.asio == 'OFF' && 'macos-15-intel' || 'macos-15' }}
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        asio: ['OFF', 'ON']
+        include:
+          - asio: 'OFF'
+            runner: macos-15-intel
+          - asio: 'ON'
+            runner: macos-26
     steps:
       - uses: actions/checkout@v6
       - name: Install dependencies
         run: |
-          brew install bash cmake ninja openssl@3 curl simdjson
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 \
+            brew install bash cmake ninja openssl@3 curl simdjson
           echo "$(brew --prefix bash)/bin" >> "$GITHUB_PATH"
           if [[ "${{ matrix.asio }}" == "ON" ]]; then
             brew install boost llvm
@@ -599,7 +603,7 @@ jobs:
         id: macos-grpc
         with:
           path: ${{ runner.temp }}/a2a-grpc
-          key: macos-15-${{ runner.arch }}-grpc-asio-${{ matrix.asio }}-${{ steps.macos-toolchain.outputs.fingerprint }}-${{ hashFiles('cmake/GrpcVersion.cmake', 'cmake/InstallGrpc.cmake') }}
+          key: ${{ matrix.asio == 'OFF' && 'macos-15' || matrix.runner }}-${{ runner.arch }}-grpc-asio-${{ matrix.asio }}-${{ steps.macos-toolchain.outputs.fingerprint }}-${{ hashFiles('cmake/GrpcVersion.cmake', 'cmake/InstallGrpc.cmake') }}
       - name: Install pinned gRPC and Protobuf
         if: steps.macos-grpc.outputs.cache-hit != 'true'
         run: |
