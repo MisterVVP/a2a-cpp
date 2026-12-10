@@ -29,6 +29,7 @@ on:
   push:
     branches:
       - main
+      - release/v0.6.0
     paths-ignore:
       - 'book/**'
       - '**/*.md'
@@ -579,11 +580,8 @@ jobs:
           if [[ "${{ matrix.asio }}" == "ON" ]]; then
             brew install boost llvm
           fi
-      - uses: actions/cache@v5
-        with:
-          path: ${{ runner.temp }}/a2a-grpc
-          key: macos-15-${{ runner.arch }}-grpc-asio-${{ matrix.asio }}-${{ hashFiles('cmake/GrpcVersion.cmake', 'cmake/InstallGrpc.cmake') }}
-      - name: Configure and build
+      - name: Select and fingerprint the macOS toolchain
+        id: macos-toolchain
         run: |
           if [[ "${{ matrix.asio }}" == "ON" ]]; then
             llvm_prefix="$(brew --prefix llvm)"
@@ -591,18 +589,38 @@ jobs:
             export CC="$llvm_prefix/bin/clang" CXX="$llvm_prefix/bin/clang++"
             export CXXFLAGS="-nostdinc++ -I${llvm_prefix}/include/c++/v1 -D_LIBCPP_DISABLE_AVAILABILITY"
             export LDFLAGS="-L${llvm_prefix}/lib/c++ -L${llvm_prefix}/lib/unwind -Wl,-rpath,${llvm_prefix}/lib/c++ -Wl,-rpath,${llvm_prefix}/lib/unwind -lunwind"
+            printf '%s\n' "CC=$CC" "CXX=$CXX" "CXXFLAGS=$CXXFLAGS" "LDFLAGS=$LDFLAGS" >> "$GITHUB_ENV"
           fi
-          grpc_prefix="$RUNNER_TEMP/a2a-grpc"
-          openssl_prefix="$(brew --prefix openssl@3)"
-          CMAKE_PREFIX_PATH="$openssl_prefix" cmake \
-            "-DA2A_GRPC_INSTALL_PREFIX=$grpc_prefix" \
+          compiler_version=$("${CXX:-c++}" --version)
+          sdk_version=$(xcrun --sdk macosx --show-sdk-version)
+          fingerprint=$(printf '%s\n' "$compiler_version" "$sdk_version" "${CXXFLAGS:-}" "${LDFLAGS:-}" | shasum -a 256 | cut -d ' ' -f 1)
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v5
+        id: macos-grpc
+        with:
+          path: ${{ runner.temp }}/a2a-grpc
+          key: macos-15-${{ runner.arch }}-grpc-asio-${{ matrix.asio }}-${{ steps.macos-toolchain.outputs.fingerprint }}-${{ hashFiles('cmake/GrpcVersion.cmake', 'cmake/InstallGrpc.cmake') }}
+      - name: Install pinned gRPC and Protobuf
+        if: steps.macos-grpc.outputs.cache-hit != 'true'
+        run: |
+          CMAKE_PREFIX_PATH="$(brew --prefix openssl@3)" cmake \
+            "-DA2A_GRPC_INSTALL_PREFIX=$RUNNER_TEMP/a2a-grpc" \
             "-DA2A_GRPC_BUILD_JOBS=$(sysctl -n hw.logicalcpu)" \
             -P cmake/InstallGrpc.cmake
+      - uses: actions/cache/save@v5
+        if: steps.macos-grpc.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/a2a-grpc
+          key: ${{ steps.macos-grpc.outputs.cache-primary-key }}
+      - name: Configure and build SDK
+        env:
+          BUILD_TYPE: ${{ matrix.asio == 'ON' && 'Debug' || 'RelWithDebInfo' }}
+        run: |
           cmake -S . -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            "-DCMAKE_BUILD_TYPE=$BUILD_TYPE" \
             -DA2A_ENABLE_ASIO=${{ matrix.asio }} \
             -DA2A_ENABLE_TESTING=ON \
-            -DCMAKE_PREFIX_PATH="$grpc_prefix;$openssl_prefix;$(brew --prefix);$(brew --prefix curl)"
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/a2a-grpc;$(brew --prefix openssl@3);$(brew --prefix);$(brew --prefix curl)"
           cmake --build build --parallel
       - name: Test
         run: ctest --test-dir build --output-on-failure --no-tests=error
@@ -617,6 +635,7 @@ jobs:
       VCPKG_OVERLAY_TRIPLETS: ${{ github.workspace }}/triplets
       VCPKG_INSTALLED_DIR: ${{ github.workspace }}/build/vcpkg_installed
       VCPKG_BINARY_SOURCES: clear;files,C:/vcpkg-binary-cache,readwrite
+      A2A_WINDOWS_VCPKG_FEATURES: signing+asio
     steps:
       - uses: actions/checkout@v6
 
@@ -634,16 +653,6 @@ jobs:
           git -C $env:VCPKG_ROOT checkout --detach $baseline
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$env:VCPKG_ROOT/bootstrap-vcpkg.bat"
-
-
-      - name: Restore vcpkg downloads cache
-        uses: actions/cache@v5
-        with:
-          path: C:/vcpkg/downloads
-          key: ${{ runner.os }}-vcpkg-downloads-${{ hashFiles('**/vcpkg.json', '**/vcpkg-configuration.json') }}
-          restore-keys: |
-            ${{ runner.os }}-vcpkg-downloads-
-
       - name: Setup MSVC build environment
         uses: ilammy/msvc-dev-cmd@v1
 
@@ -656,7 +665,15 @@ jobs:
           $sdkVersion = $env:WindowsSDKVersion.TrimEnd('\')
           "fingerprint=$compilerHash-$sdkVersion" >> $env:GITHUB_OUTPUT
 
+      - name: Restore installed vcpkg dependencies
+        uses: actions/cache/restore@v5
+        id: windows-vcpkg-installed
+        with:
+          path: ${{ env.VCPKG_INSTALLED_DIR }}
+          key: windows-2022-${{ runner.arch }}-vcpkg-installed-${{ env.VCPKG_DEFAULT_TRIPLET }}-${{ env.VCPKG_HOST_TRIPLET }}-${{ env.A2A_WINDOWS_VCPKG_FEATURES }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'triplets/**') }}-${{ steps.windows-toolchain.outputs.fingerprint }}
+
       - name: Restore vcpkg binary cache
+        if: steps.windows-vcpkg-installed.outputs.cache-hit != 'true'
         id: windows-vcpkg-cache
         uses: actions/cache/restore@v5
         with:
@@ -665,12 +682,28 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-vcpkg-bin-${{ env.VCPKG_DEFAULT_TRIPLET }}-
 
+      - name: Restore vcpkg downloads cache
+        if: steps.windows-vcpkg-installed.outputs.cache-hit != 'true' && steps.windows-vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v5
+        with:
+          path: C:/vcpkg/downloads
+          key: ${{ runner.os }}-vcpkg-downloads-${{ hashFiles('**/vcpkg.json', '**/vcpkg-configuration.json') }}
+          restore-keys: |
+            ${{ runner.os }}-vcpkg-downloads-
+
       - name: Install manifest dependencies
         shell: pwsh
+        env:
+          INSTALLED_CACHE_HIT: ${{ steps.windows-vcpkg-installed.outputs.cache-hit }}
         run: |
           $sw = [System.Diagnostics.Stopwatch]::StartNew()
-          & "$env:VCPKG_ROOT/vcpkg.exe" install --triplet $env:VCPKG_DEFAULT_TRIPLET --host-triplet $env:VCPKG_HOST_TRIPLET "--x-install-root=$env:VCPKG_INSTALLED_DIR" --x-feature=signing --x-feature=asio
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:INSTALLED_CACHE_HIT -eq 'true') {
+            Write-Output 'Using the installed vcpkg dependencies from the exact cache key.'
+          } else {
+            $featureArgs = $env:A2A_WINDOWS_VCPKG_FEATURES.Split('+') | ForEach-Object { "--x-feature=$_" }
+            & "$env:VCPKG_ROOT/vcpkg.exe" install --triplet $env:VCPKG_DEFAULT_TRIPLET --host-triplet $env:VCPKG_HOST_TRIPLET "--x-install-root=$env:VCPKG_INSTALLED_DIR" @featureArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           $sw.Stop()
           "dependency_install_seconds=$([Math]::Round($sw.Elapsed.TotalSeconds, 2))" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "vcpkg_triplet=$env:VCPKG_DEFAULT_TRIPLET" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -679,11 +712,18 @@ jobs:
 
       # Preserve expensive successful dependency builds even if a later test fails.
       - name: Save installed vcpkg binaries
-        if: steps.windows-vcpkg-cache.outputs.cache-hit != 'true'
+        if: steps.windows-vcpkg-installed.outputs.cache-hit != 'true' && steps.windows-vcpkg-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
           path: C:/vcpkg-binary-cache
           key: ${{ steps.windows-vcpkg-cache.outputs.cache-primary-key }}
+
+      - name: Save installed vcpkg dependencies
+        if: steps.windows-vcpkg-installed.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ env.VCPKG_INSTALLED_DIR }}
+          key: ${{ steps.windows-vcpkg-installed.outputs.cache-primary-key }}
 
       - name: Configure and build
         shell: pwsh
@@ -816,4 +856,5 @@ jobs:
           "## Windows dependency timing" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
           "- vcpkg triplet: ${{ steps.deps.outputs.vcpkg_triplet }}" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
           "- vcpkg host triplet: ${{ steps.deps.outputs.vcpkg_host_triplet }}" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "- Restored installed dependencies: ${{ steps.windows-vcpkg-installed.outputs.cache-hit == 'true' && 'yes' || 'no' }}" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
           "- Install manifest dependencies: ${{ steps.deps.outputs.dependency_install_seconds }}s" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
