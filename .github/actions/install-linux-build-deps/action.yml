@@ -1,20 +1,34 @@
 name: Install Linux SDK dependencies
-description: Install system build tools and the pinned gRPC and Protobuf toolchain
+description: Install system build tools and restore or build pinned Linux SDK dependencies
 inputs:
   tsan:
     description: Build gRPC and Protobuf with the ThreadSanitizer ABI
     default: 'OFF'
   require-cache:
-    description: Require gRPC binaries from an earlier job
+    description: Require pinned dependencies from an earlier job
+    default: 'false'
+  async-deps:
+    description: Install pinned Boost.Asio and simdjson
     default: 'false'
 runs:
   using: composite
   steps:
+    - name: Identify the dependency toolchain
+      id: toolchain
+      shell: bash
+      run: |
+        cc_version=$("${CC:-cc}" --version)
+        cxx_version=$("${CXX:-c++}" --version)
+        fingerprint=$(
+          printf '%s\n' "$cc_version" "$cxx_version" "${CFLAGS:-}" "${CXXFLAGS:-}" "${LDFLAGS:-}" \
+            | sha256sum | cut -d ' ' -f 1
+        )
+        echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
     - uses: actions/cache/restore@v5
       id: grpc-cache
       with:
         path: ${{ runner.temp }}/a2a-grpc-${{ inputs.tsan }}
-        key: ${{ runner.os }}-${{ runner.arch }}-ubuntu-24.04-grpc-${{ inputs.tsan }}-${{ hashFiles('cmake/GrpcVersion.cmake', 'cmake/InstallGrpc.cmake') }}
+        key: ${{ runner.os }}-${{ runner.arch }}-ubuntu-24.04-grpc-${{ inputs.tsan }}-${{ steps.toolchain.outputs.fingerprint }}-${{ hashFiles('cmake/GrpcVersion.cmake', 'cmake/InstallGrpc.cmake') }}
         fail-on-cache-miss: ${{ inputs.require-cache }}
     - shell: bash
       env:
@@ -28,3 +42,25 @@ runs:
       with:
         path: ${{ runner.temp }}/a2a-grpc-${{ inputs.tsan }}
         key: ${{ steps.grpc-cache.outputs.cache-primary-key }}
+    - uses: actions/cache/restore@v5
+      if: inputs.async-deps == 'true'
+      id: async-cache
+      with:
+        path: ${{ runner.temp }}/a2a-deps
+        key: ${{ runner.os }}-${{ runner.arch }}-ubuntu-24.04-boost-simdjson-${{ steps.toolchain.outputs.fingerprint }}-${{ hashFiles('cmake/BoostVersion.cmake', 'cmake/InstallBoost.cmake', 'cmake/InstallSimdjson.cmake') }}
+        fail-on-cache-miss: ${{ inputs.require-cache }}
+    - name: Install pinned Boost.Asio and simdjson
+      if: inputs.async-deps == 'true' && steps.async-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        cmake "-DA2A_BOOST_INSTALL_PREFIX=${RUNNER_TEMP}/a2a-deps" -P cmake/InstallBoost.cmake
+        cmake "-DA2A_SIMDJSON_INSTALL_PREFIX=${RUNNER_TEMP}/a2a-deps" -P cmake/InstallSimdjson.cmake
+    - uses: actions/cache/save@v5
+      if: inputs.async-deps == 'true' && steps.async-cache.outputs.cache-hit != 'true'
+      with:
+        path: ${{ runner.temp }}/a2a-deps
+        key: ${{ steps.async-cache.outputs.cache-primary-key }}
+    - name: Expose the pinned dependency prefix
+      if: inputs.async-deps == 'true'
+      shell: bash
+      run: echo "CMAKE_PREFIX_PATH=${RUNNER_TEMP}/a2a-deps:${CMAKE_PREFIX_PATH}" >> "$GITHUB_ENV"

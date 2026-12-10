@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - release/v0.6.0
   pull_request:
     paths-ignore:
       - 'tools/bench_runner/**'
@@ -29,18 +30,30 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
+      - name: Restore or install SDK dependencies
+        uses: ./.github/actions/install-linux-build-deps
+        with:
+          async-deps: 'true'
+
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4
         with:
           languages: ${{ matrix.language }}
           build-mode: manual
 
-      - uses: ./.github/actions/install-linux-build-deps
-
-      - name: Build
+      - name: Build production SDK for extraction
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
-          cmake --build build --parallel
+          cmake -S . -B build-codeql -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DA2A_ENABLE_TESTING=OFF \
+            -DA2A_BUILD_EXAMPLES=OFF \
+            -DA2A_BUILD_BENCHMARKS=OFF \
+            -DA2A_ENABLE_ASIO=ON \
+            -DA2A_ENABLE_POSTGRES_STORE=ON \
+            -DA2A_ENABLE_SIGNING=ON \
+            -DA2A_ENABLE_LIBCURL=ON \
+            -DCMAKE_REQUIRE_FIND_PACKAGE_CURL=ON
+          cmake --build build-codeql --parallel
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@v4
