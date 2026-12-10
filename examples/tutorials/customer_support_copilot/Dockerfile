@@ -5,11 +5,19 @@ COPY examples/tutorials/docker-grpc-toolchain.cmake /dependency-scripts/
 RUN CMAKE_TOOLCHAIN_FILE=/dependency-scripts/docker-grpc-toolchain.cmake \
     cmake -DA2A_GRPC_INSTALL_PREFIX=/grpc "-DA2A_GRPC_BUILD_JOBS=$(nproc)" -P /dependency-scripts/InstallGrpc.cmake \
     && rm -rf /grpc-source-* /grpc-build-*
-FROM dependencies AS build
+FROM dependencies AS sdk
 ENV CMAKE_PREFIX_PATH=/grpc
 WORKDIR /src
-COPY . .
+COPY CMakeLists.txt ./
+COPY cmake/ cmake/
+COPY include/ include/
+COPY proto/ proto/
+COPY src/ src/
+COPY third_party/ third_party/
 RUN cmake -S . -B /build-sdk -G Ninja -DA2A_ENABLE_TESTING=OFF -DA2A_BUILD_EXAMPLES=OFF -DA2A_ENABLE_POSTGRES_STORE=OFF -DCMAKE_INSTALL_PREFIX=/install && cmake --build /build-sdk --parallel && cmake --install /build-sdk
+FROM sdk AS build
+COPY examples/tutorials/customer_support_copilot/ examples/tutorials/customer_support_copilot/
+COPY examples/tutorials/common/ examples/tutorials/common/
 RUN cmake -S examples/tutorials/customer_support_copilot -B /build-tutorial -G Ninja \
       -DCMAKE_FIND_PACKAGE_PREFER_CONFIG=ON -DCMAKE_PREFIX_PATH='/install;/grpc' \
     && cmake --build /build-tutorial --parallel

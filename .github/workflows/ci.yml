@@ -577,13 +577,17 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Install dependencies
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_UPGRADE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
         run: |
-          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 \
-            brew install bash cmake ninja openssl@3 curl simdjson
-          echo "$(brew --prefix bash)/bin" >> "$GITHUB_PATH"
+          packages=(bash cmake ninja openssl@3 curl simdjson)
           if [[ "${{ matrix.asio }}" == "ON" ]]; then
-            brew install boost llvm
+            packages+=(boost llvm)
           fi
+          brew install "${packages[@]}"
+          echo "$(brew --prefix bash)/bin" >> "$GITHUB_PATH"
       - name: Select and fingerprint the macOS toolchain
         id: macos-toolchain
         run: |

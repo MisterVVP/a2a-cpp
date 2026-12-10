@@ -28,13 +28,13 @@ jobs:
         uses: docker/setup-buildx-action@v4
         with:
           driver-opts: default-load=true
-      - name: Prepare cached Alpine build dependencies
+      - name: Prepare cached Alpine SDK
         uses: docker/build-push-action@v7
         with:
           builder: ${{ steps.buildx.outputs.name }}
           context: .
           file: examples/tutorials/job_application_assistant/Dockerfile
-          target: dependencies
+          target: sdk
           outputs: type=cacheonly
           cache-from: type=gha,scope=tutorial-alpine-deps-${{ runner.arch }}
           cache-to: type=gha,scope=tutorial-alpine-deps-${{ runner.arch }},mode=max,ignore-error=true
