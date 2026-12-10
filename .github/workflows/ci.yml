@@ -38,12 +38,9 @@ on:
 
 jobs:
   prepare-linux-dependencies:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v6
-      - uses: ./.github/actions/install-linux-build-deps
-        with:
-          async-deps: 'true'
+    uses: ./.github/workflows/prepare-linux-dependencies.yml
+    with:
+      async-deps: true
 
   build-lint-test:
     needs: prepare-linux-dependencies

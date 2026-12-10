@@ -17,8 +17,15 @@ permissions:
   security-events: write
 
 jobs:
+  prepare-linux-dependencies:
+    uses: ./.github/workflows/prepare-linux-dependencies.yml
+    with:
+      async-deps: true
+
   analyze:
     name: Analyze (C/C++)
+    needs: prepare-linux-dependencies
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
 
     strategy:
@@ -34,6 +41,7 @@ jobs:
         uses: ./.github/actions/install-linux-build-deps
         with:
           async-deps: 'true'
+          require-cache: 'true'
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4
@@ -52,6 +60,7 @@ jobs:
             -DA2A_ENABLE_POSTGRES_STORE=ON \
             -DA2A_ENABLE_SIGNING=ON \
             -DA2A_ENABLE_LIBCURL=ON \
+            -DCURL_NO_CURL_CMAKE=ON \
             -DCMAKE_REQUIRE_FIND_PACKAGE_CURL=ON
           cmake --build build-codeql --parallel
 

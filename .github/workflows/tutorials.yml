@@ -4,7 +4,11 @@ on:
   push:
     branches: [main]
 jobs:
+  prepare-linux-dependencies:
+    uses: ./.github/workflows/prepare-linux-dependencies.yml
   host-smoke:
+    needs: prepare-linux-dependencies
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     env:
       CMAKE_GENERATOR: Ninja
@@ -12,6 +16,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/install-linux-build-deps
+        with:
+          require-cache: 'true'
       - run: ./scripts/run_tutorials.sh
   docker-smoke:
     runs-on: ubuntu-24.04
