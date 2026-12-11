@@ -573,7 +573,7 @@ jobs:
           - asio: 'OFF'
             runner: macos-15-intel
           - asio: 'ON'
-            runner: macos-26
+            runner: macos-15
     steps:
       - uses: actions/checkout@v6
       - name: Install dependencies
