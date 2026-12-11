@@ -25,11 +25,7 @@ env:
 
 jobs:
   prepare-tck-dependencies:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v6
-      - uses: ./.github/actions/install-linux-build-deps
+    uses: ./.github/workflows/prepare-linux-dependencies.yml
 
   mandatory-conformance:
     name: mandatory-conformance

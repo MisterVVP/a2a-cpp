@@ -1,0 +1,25 @@
+name: Prepare Linux dependencies
+
+on:
+  workflow_call:
+    inputs:
+      async-deps:
+        description: Prepare pinned Boost.Asio and simdjson alongside gRPC
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    concurrency:
+      group: prepare-linux-dependencies-${{ github.ref }}
+      queue: max
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/install-linux-build-deps
+        with:
+          async-deps: ${{ inputs.async-deps && 'true' || 'false' }}

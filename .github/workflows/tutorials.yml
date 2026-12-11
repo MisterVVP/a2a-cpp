@@ -2,9 +2,13 @@ name: Tutorials
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, release/v0.6.0]
 jobs:
+  prepare-linux-dependencies:
+    uses: ./.github/workflows/prepare-linux-dependencies.yml
   host-smoke:
+    needs: prepare-linux-dependencies
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     env:
       CMAKE_GENERATOR: Ninja
@@ -12,9 +16,28 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/install-linux-build-deps
+        with:
+          require-cache: 'true'
       - run: ./scripts/run_tutorials.sh
   docker-smoke:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+      - name: Set up Docker Buildx
+        id: buildx
+        uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: default-load=true
+      - name: Prepare cached Alpine SDK
+        uses: docker/build-push-action@v7
+        with:
+          builder: ${{ steps.buildx.outputs.name }}
+          context: .
+          file: examples/tutorials/job_application_assistant/Dockerfile
+          target: sdk
+          outputs: type=cacheonly
+          cache-from: type=gha,scope=tutorial-alpine-deps-${{ runner.arch }}
+          cache-to: type=gha,scope=tutorial-alpine-deps-${{ runner.arch }},mode=max,ignore-error=true
       - run: ./scripts/run_tutorial_docker_smoke.sh
+        env:
+          BUILDX_BUILDER: ${{ steps.buildx.outputs.name }}
