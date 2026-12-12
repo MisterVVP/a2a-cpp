@@ -261,6 +261,8 @@ void AppendCanonical(Value& value, std::string& output, std::size_t depth, std::
       output.push_back(']');
       break;
     }
+    default:
+      throw std::invalid_argument(std::string(kInvalidSigningJson));
   }
 }
 }  // namespace

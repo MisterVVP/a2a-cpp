@@ -29,34 +29,42 @@
 
 namespace {
 
+using namespace std::string_view_literals;
+
+constexpr const char* kHttpJsonBindingLabel = "HttpJson";
+constexpr const char* kJsonRpcBindingLabel = "JsonRpc";
+constexpr const char* kGrpcBindingLabel = "Grpc";
+constexpr std::string_view kMissingSutInstruction = "Run through tests/scripts/run_binding_scenarios.py";
+constexpr std::string_view kHostPortSeparator = ":";
+constexpr std::string_view kBindingPairSeparator = "To";
+
 using Binding = a2a::client::PreferredTransport;
 constexpr std::array kBindings{Binding::kRest, Binding::kJsonRpc, Binding::kGrpc};
-constexpr char kHostEnv[] = "A2A_BINDING_SUT_HOST";
-constexpr char kPortEnv[] = "A2A_BINDING_SUT_PORT";
-constexpr char kMessageId[] = "binding-message";
-constexpr char kMessageResponseId[] = "message-response-binding";
-constexpr char kCompletedMessageId[] = "complete-task-binding";
-constexpr char kStreamMessageId[] = "binding-stream-message";
-constexpr char kContextId[] = "binding-context";
-constexpr char kText[] = "binding equivalence";
-constexpr char kNullMetadataKey[] = "nullable";
-constexpr char kListMetadataKey[] = "values";
-constexpr char kRawPart[] = "\0\xff";
-constexpr std::size_t kRawPartBytes = 2;
+constexpr const char* kHostEnv = "A2A_BINDING_SUT_HOST";
+constexpr const char* kPortEnv = "A2A_BINDING_SUT_PORT";
+constexpr std::string_view kMessageId = "binding-message";
+constexpr std::string_view kMessageResponseId = "message-response-binding";
+constexpr std::string_view kCompletedMessageId = "complete-task-binding";
+constexpr std::string_view kStreamMessageId = "binding-stream-message";
+constexpr const char* kContextId = "binding-context";
+constexpr const char* kText = "binding equivalence";
+constexpr const char* kNullMetadataKey = "nullable";
+constexpr const char* kListMetadataKey = "values";
+constexpr std::string_view kRawPart = "\0\xff"sv;
 constexpr double kMetadataNumber = 42;
-constexpr char kPushId[] = "binding-push-config";
-constexpr char kPushUrl[] = "https://example.invalid/binding-push";
-constexpr char kMissingTaskId[] = "binding-nonexistent-task";
-constexpr char kCursorFirstMessage[] = "cursor-first-message";
-constexpr char kCursorSecondMessage[] = "cursor-second-message";
-constexpr char kInvalidCursor[] = "a2a1_invalid";
-constexpr char kLegacyOffset[] = "1";
-constexpr char kWrongToken[] = "invalid-binding-token";
-constexpr char kAuthorization[] = "Authorization";
-constexpr char kBearerPrefix[] = "Bearer ";
+constexpr const char* kPushId = "binding-push-config";
+constexpr const char* kPushUrl = "https://example.invalid/binding-push";
+constexpr const char* kMissingTaskId = "binding-nonexistent-task";
+constexpr std::string_view kCursorFirstMessage = "cursor-first-message";
+constexpr std::string_view kCursorSecondMessage = "cursor-second-message";
+constexpr const char* kInvalidCursor = "a2a1_invalid";
+constexpr const char* kLegacyOffset = "1";
+constexpr std::string_view kWrongToken = "invalid-binding-token";
+constexpr std::string_view kAuthorization = "Authorization";
+constexpr std::string_view kBearerPrefix = "Bearer ";
 constexpr auto kStreamTimeout = std::chrono::seconds(5);
 constexpr int kGrpcNotFound = 5;
-constexpr int kGrpcUnimplemented = 12;
+constexpr int kGrpcFailedPrecondition = 9;
 constexpr int kGrpcUnauthenticated = 16;
 constexpr int kGrpcPermissionDenied = 7;
 constexpr std::size_t kArtifactCount = 4;
@@ -69,11 +77,11 @@ std::string EnvironmentValue(std::string_view name) {
 std::string BindingName(Binding binding) {
   switch (binding) {
     case Binding::kRest:
-      return "HttpJson";
+      return kHttpJsonBindingLabel;
     case Binding::kJsonRpc:
-      return "JsonRpc";
+      return kJsonRpcBindingLabel;
     case Binding::kGrpc:
-      return "Grpc";
+      return kGrpcBindingLabel;
   }
   return {};
 }
@@ -84,7 +92,7 @@ lf::a2a::v1::SendMessageRequest Message(std::string_view message_id = kMessageId
   request.mutable_message()->set_message_id(std::string(message_id));
   request.mutable_message()->set_context_id(kContextId);
   request.mutable_message()->add_parts()->set_text(kText);
-  request.mutable_message()->add_parts()->set_raw(kRawPart, kRawPartBytes);
+  request.mutable_message()->add_parts()->set_raw(kRawPart.data(), kRawPart.size());
   auto* fields = request.mutable_message()->mutable_metadata()->mutable_fields();
   (*fields)[kNullMetadataKey].set_null_value(google::protobuf::NULL_VALUE);
   auto* values = (*fields)[kListMetadataKey].mutable_list_value();
@@ -141,15 +149,17 @@ class SharedBindingTest : public testing::TestWithParam<BindingPair> {
  protected:
   void SetUp() override {
     const auto host = EnvironmentValue(kHostEnv);
-    ASSERT_FALSE(host.empty()) << "Run through tests/scripts/run_binding_scenarios.py";
+    ASSERT_FALSE(host.empty()) << kMissingSutInstruction;
     const auto port = EnvironmentValue(kPortEnv);
     std::string base;
-    base.append("http://").append(host).append(":").append(port);
+    base.append(a2a::core::http::kHttpScheme).append(host).append(kHostPortSeparator).append(port);
     rest_url_ = base;
     rest_url_.append(a2a::tests::sut::kRestApiBasePath);
     rpc_url_ = base;
     rpc_url_.append(a2a::tests::sut::kJsonRpcPath);
-    grpc_url_.append(host).append(":").append(std::to_string(std::stoi(port) + a2a::tests::sut::kGrpcPortOffset));
+    grpc_url_.append(host)
+        .append(kHostPortSeparator)
+        .append(std::to_string(std::stoi(port) + a2a::tests::sut::kGrpcPortOffset));
     options_.extensions = {std::string(a2a::tests::sut::kRequiredExtensionUri)};
     const auto token = EnvironmentValue(a2a::tests::sut::kAuthTokenEnv);
     if (!token.empty()) {
@@ -159,7 +169,7 @@ class SharedBindingTest : public testing::TestWithParam<BindingPair> {
     target_ = MakeClient(std::get<1>(GetParam()));
   }
 
-  std::unique_ptr<a2a::client::A2AClient> MakeClient(Binding binding) const {
+  [[nodiscard]] std::unique_ptr<a2a::client::A2AClient> MakeClient(Binding binding) const {
     a2a::client::ResolvedInterface iface{
         .transport = binding, .url = rest_url_, .security_requirements = {}, .security_schemes = {}};
     std::unique_ptr<a2a::client::ClientTransport> transport;
@@ -240,7 +250,7 @@ class SharedBindingTest : public testing::TestWithParam<BindingPair> {
       const auto rejected = target_->GetTask(get, options);
       ASSERT_FALSE(rejected.ok());
       ExpectProtocolFailure(rejected.error(), std::get<1>(GetParam()), a2a::core::protocol_codes::kVersionNotSupported,
-                            kGrpcUnimplemented, a2a::core::http::kStatusBadRequest);
+                            kGrpcFailedPrecondition, a2a::core::http::kStatusBadRequest);
     }
   }
 
@@ -439,7 +449,7 @@ TEST_P(SharedBindingTest, TerminalTaskSubscriptionUsesEquivalentError) {
   }
   ASSERT_TRUE(error.has_value());
   ExpectProtocolFailure(error.value_or(a2a::core::Error::Internal(std::string(kText))), std::get<1>(GetParam()),
-                        a2a::core::protocol_codes::kUnsupportedOperation, kGrpcUnimplemented,
+                        a2a::core::protocol_codes::kUnsupportedOperation, kGrpcFailedPrecondition,
                         a2a::core::http::kStatusBadRequest);
 }
 
@@ -463,7 +473,7 @@ TEST_P(SharedBindingTest, NegativePushProfileHasPrescribedBindingError) {
   const auto result = target_->ListTaskPushNotificationConfigs(request, options_);
   ASSERT_FALSE(result.ok());
   ExpectProtocolFailure(result.error(), binding, a2a::core::protocol_codes::kPushNotificationNotSupported,
-                        kGrpcUnimplemented, a2a::core::http::kStatusBadRequest);
+                        kGrpcFailedPrecondition, a2a::core::http::kStatusBadRequest);
 }
 
 TEST_P(SharedBindingTest, NegativeStreamingProfileHasPrescribedBindingError) {
@@ -478,7 +488,7 @@ TEST_P(SharedBindingTest, NegativeStreamingProfileHasPrescribedBindingError) {
   }
   ASSERT_TRUE(error.has_value());
   ExpectProtocolFailure(error.value_or(a2a::core::Error::Internal(std::string(kText))), std::get<1>(GetParam()),
-                        a2a::core::protocol_codes::kUnsupportedOperation, kGrpcUnimplemented,
+                        a2a::core::protocol_codes::kUnsupportedOperation, kGrpcFailedPrecondition,
                         a2a::core::http::kStatusBadRequest);
 }
 
@@ -511,10 +521,12 @@ TEST_P(SharedBindingTest, RequestedVersionsUseSdkNegotiation) {
   CheckRejectedVersions(get, kUnsupportedVersion);
 }
 
-INSTANTIATE_TEST_SUITE_P(
-    AllBindingPairs, SharedBindingTest, testing::Combine(testing::ValuesIn(kBindings), testing::ValuesIn(kBindings)),
-    [](const testing::TestParamInfo<BindingPair>& info) {
-      return BindingName(std::get<0>(info.param)).append("To").append(BindingName(std::get<1>(info.param)));
-    });
+INSTANTIATE_TEST_SUITE_P(AllBindingPairs, SharedBindingTest,
+                         testing::Combine(testing::ValuesIn(kBindings), testing::ValuesIn(kBindings)),
+                         [](const testing::TestParamInfo<BindingPair>& info) {
+                           return BindingName(std::get<0>(info.param))
+                               .append(kBindingPairSeparator)
+                               .append(BindingName(std::get<1>(info.param)));
+                         });
 
 }  // namespace

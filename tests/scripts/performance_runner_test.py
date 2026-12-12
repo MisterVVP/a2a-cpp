@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import csv
 import importlib.util
 import io
 import json
@@ -8,7 +9,10 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +20,13 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[2]
 RUNNER = ROOT / "scripts" / "run_performance_tests.sh"
 RUNNER_MODULE = ROOT / "scripts" / "performance_runner.py"
+TASK_CREATION_SCENARIO = "SendMessage_CreateTask"
+COMPARISON_MODES = ("sync", "async")
+COMPARISON_REQUESTS = 8
+TASK_CREATION_SEND_PATH = "/a2a/message:send"
+DIAGNOSTICS_RESET_PATH = "/_a2a/performance/reset-subscription-diagnostics"
+TASK_CREATION_MESSAGE_PREFIX = "wire-create"
+TASK_CREATION_WARMUP_PREFIX = "wire-warmup-create"
 
 
 def load_runner_module():
@@ -28,6 +39,535 @@ def load_runner_module():
 
 
 class PerformanceRunnerTest(unittest.TestCase):
+    def test_ci_profile_combines_workloads_and_scalability_levels_in_one_report(self):
+        runner = load_runner_module()
+        legacy = self.make_result("inmemory", None, "wire_grpc", "grpc", 1, 10, 2)
+        legacy.update(scenario="GetTask_ExistingTask", client_execution_mode="sync", configured_requests=10,
+                      configured_duration_seconds=0)
+        pair = [dict(legacy, server_execution_mode=mode) for mode in COMPARISON_MODES]
+
+        def scalability_results(config, _wire):
+            return [dict(row, scenario=scenario, concurrency=concurrency, client_execution_mode="async",
+                         scalability_status="incomplete",
+                         scalability_signals=["concurrency_shortfall"], repetition=1, completed_in_window=5)
+                    for concurrency in config.concurrency_levels for scenario in config.scenarios for row in pair]
+
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {}, clear=True), \
+             mock.patch.object(runner, "prepare_comparison_executables", return_value=Path("driver")) as prepare, \
+             mock.patch.object(runner, "collect_normal_results", return_value=(pair, None)) as normal, \
+             mock.patch.object(runner, "validate_normal_results"), \
+             mock.patch.object(runner, "collect_scalability_results", side_effect=scalability_results):
+            self.assertEqual(0, runner.main(["--profile", "ci", "--transports", "grpc", "--report-dir", directory]))
+            prepare.assert_called_once()
+            self.assertEqual([(1, 16, 64, 256), (1, 64), (1, 64)],
+                             [call.args[0].concurrency_levels for call in normal.call_args_list])
+            report_dir = Path(directory)
+            self.assertEqual({"results.json", "results.csv", "summary.md"}, {p.name for p in report_dir.iterdir()})
+            result = json.loads((report_dir / "results.json").read_text())
+            summary = (report_dir / "summary.md").read_text()
+            with (report_dir / "results.csv").open() as csv_file:
+                csv_workloads = {row["workload"] for row in csv.DictReader(csv_file)}
+
+        self.assertEqual({"baseline", "sustained", "task-creation", "scalability"}, csv_workloads)
+        self.assertEqual(22, len(result["results"]))
+        self.assertEqual(9, len(result["sync_async_comparisons"]))
+        self.assertEqual(1, summary.count("# A2A performance test summary"))
+        self.assertEqual(1, summary.count("## Sync / async server comparison"))
+        self.assertRegex(summary, r"\| scalability \| C1024, C2048 \| 16 \| \d+ \| \d+ \| 0 \| 16 \|")
+        for concurrency in (1024, 2048):
+            self.assertIn(f"| scalability | GetTask_ExistingTask | grpc | inmemory | {concurrency} | async | n/a | n/a | n/a |",
+                          summary)
+
+    def test_ci_profile_requires_a_complete_set_of_scalability_coordinates(self):
+        runner = load_runner_module()
+        config = runner.parse_args(["--profile", "ci", "--transports", "grpc"])
+        scalability = dict(runner.ci_workloads(config))[runner.SCALABILITY_PROFILE]
+        self.assertEqual(scalability.concurrency_levels, (1024, 2048))
+        self.assertEqual(scalability.scalability.dispatcher_admission_limit, 4096)
+        self.assertEqual(scalability.scalability.dispatcher_pending_limit, 8192)
+        rows = [dict(transport="grpc", scenario=scenario, server_execution_mode=mode, concurrency=concurrency)
+                for concurrency in (1024, 2048) for scenario in scalability.scenarios for mode in COMPARISON_MODES]
+        with self.assertRaisesRegex(ValueError, "every coordinate exactly once at C1024, C2048"):
+            runner.validate_ci_scalability_results(scalability, rows[:-1] + rows[:1])
+        with self.assertRaisesRegex(ValueError, "no successful operation completions at C1024, C2048"):
+            runner.validate_ci_scalability_results(scalability, rows)
+        for row in rows:
+            row["completed_in_window"] = int(row["concurrency"] == 1024)
+        with self.assertRaisesRegex(ValueError, "no successful operation completions at C2048"):
+            runner.validate_ci_scalability_results(scalability, rows)
+        rows[-1]["completed_in_window"] = 1
+        runner.validate_ci_scalability_results(scalability, rows)
+
+    def test_scalability_preserves_ninety_percent_concurrency_threshold(self):
+        runner = load_runner_module()
+        for concurrency in (1024, 2048):
+            with self.subTest(concurrency=concurrency):
+                row = dict(scenario="GetTask_ExistingTask", concurrency=concurrency, operations=concurrency,
+                           completed_in_window=concurrency, mean_outstanding_requests=concurrency * 0.9)
+                self.assertEqual([], runner.scalability_signals(row, False))
+                row["mean_outstanding_requests"] -= 0.01
+                self.assertEqual(["concurrency_shortfall"], runner.scalability_signals(row, False))
+
+    def test_scalability_profile_uses_duration_and_capacity_headroom(self):
+        runner = load_runner_module()
+        with mock.patch.dict(os.environ, {}, clear=True):
+            config = runner.parse_args(["--profile", "scalability"])
+            self.assertEqual(config.concurrency_levels, (256, 512, 1024, 2048, 4096, 8192))
+            self.assertEqual(config.server_modes, ("sync", "async"))
+            self.assertEqual(config.client_modes, ("async",))
+            self.assertEqual(config.requests, 0)
+            self.assertEqual(config.scalability.http_connection_limit, 16384)
+            self.assertEqual(config.scalability.dispatcher_pending_limit, 32768)
+            self.assertEqual(config.scalability.coordinators_for(runner.SCALABILITY_FINITE_STREAM, "http_json", 2048), 2)
+            self.assertEqual(config.scalability.coordinators_for(runner.SCALABILITY_FINITE_STREAM, "grpc", 2048), 1)
+            self.assertEqual(config.scalability.coordinators_for(runner.SCALABILITY_SUBSCRIPTIONS, "http_json", 2048), 1)
+            self.assertEqual(config.scalability.coordinators_for(runner.SCALABILITY_GET_TASK, "grpc", 512), 1)
+            self.assertEqual(config.scalability.coordinators_for(runner.SCALABILITY_GET_TASK, "grpc", 1024), 2)
+            self.assertEqual(config.scalability.coordinators_for(runner.SCALABILITY_GET_TASK, "grpc", 2048), 2)
+            self.assertEqual(config.scalability.coordinators_for(runner.SCALABILITY_SUSPENDED, "grpc", 2048), 1)
+            self.assertEqual(config.scalability.coordinators_for(runner.SCALABILITY_GET_TASK, "http_json", 2048), 1)
+            self.assertGreater(config.duration_seconds, 0)
+            with self.assertRaisesRegex(ValueError, "at least the largest concurrency"):
+                runner.parse_args(["--profile", "scalability", "--requests", "1000"])
+
+    def test_scalability_explicit_coordinators_override_the_default(self):
+        runner = load_runner_module()
+        config = runner.parse_args(["--profile", "scalability", "--client-coordinators", "1"])
+        self.assertEqual(config.scalability.coordinators_for(runner.SCALABILITY_GET_TASK, "grpc", 2048), 1)
+
+    def test_scalability_preserves_failed_coordinate(self):
+        runner = load_runner_module()
+        config = runner.parse_args(["--profile", "scalability", "--concurrency", "256"])
+        with mock.patch.object(runner, "fd_capacity", return_value=(512, 640)), \
+             mock.patch.object(runner, "SutProcess") as sut:
+            row = runner.run_scalability_coordinate(config, Path("driver"), "http_json", 256,
+                                                    runner.SCALABILITY_SUSPENDED, 1)
+        sut.assert_not_called()
+        self.assertEqual(row["scalability_status"], "incomplete")
+        self.assertIn("resource_exhaustion", row["scalability_signals"])
+        self.assertIn("file descriptor limit", row["failure"])
+        self.assertEqual(row["operations"], 0)
+        self.assertFalse(runner.valid_comparison_result(row))
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX descriptor limits")
+    def test_scalability_raises_descriptor_limit_for_http(self):
+        runner = load_runner_module()
+        with mock.patch.object(runner.resource, "getrlimit", side_effect=[(1024, 16384), (8320, 16384)]), \
+             mock.patch.object(runner.resource, "setrlimit") as raise_limit:
+            self.assertEqual(runner.fd_capacity(4096, "http_json", 64), (8320, 4224))
+        raise_limit.assert_called_once_with(runner.resource.RLIMIT_NOFILE, (8320, 16384))
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX descriptor limits")
+    def test_scalability_uses_available_headroom_at_c8192(self):
+        runner = load_runner_module()
+        with mock.patch.object(runner.resource, "getrlimit", side_effect=[(1024, 16384), (16384, 16384)]), \
+             mock.patch.object(runner.resource, "setrlimit") as raise_limit:
+            self.assertEqual(runner.fd_capacity(8192, "http_json", 64), (16384, 8320))
+        raise_limit.assert_called_once_with(runner.resource.RLIMIT_NOFILE, (16384, 16384))
+
+    def test_scalability_server_exhaustion_and_overload_are_distinct(self):
+        runner = load_runner_module()
+        row = dict(scenario=runner.SCALABILITY_SUSPENDED, concurrency=4, operations=4, completed_in_window=2,
+                   mean_outstanding_requests=4.0, server_resource_errors=1)
+        self.assertIn("server_resource_exhaustion", runner.scalability_signals(row, False))
+        self.assertNotIn("graceful_overload", runner.scalability_signals(row, False))
+        row.update(server_resource_errors=0, overload_errors=1)
+        self.assertIn("graceful_overload", runner.scalability_signals(row, False))
+        self.assertNotIn("resource_exhaustion", runner.scalability_signals(row, False))
+
+    def test_scalability_attributes_plateau_and_client_shortfall(self):
+        runner = load_runner_module()
+        config = runner.parse_args(["--profile", "scalability"])
+        coordinate = {"scenario": runner.SCALABILITY_SUSPENDED, "transport": "grpc", "server_execution_mode": "sync",
+                      "repetition": 1, "scalability_status": "ok", "resource_window_seconds": 10.0}
+        rows = [
+            dict(coordinate, concurrency=256, throughput_ops_per_sec=100, latency_ms={"p95": 10},
+                 server_cpu_seconds=5, client_cpu_seconds=4, scalability_signals=[]),
+            dict(coordinate, concurrency=512, throughput_ops_per_sec=104, latency_ms={"p95": 20},
+                 server_cpu_seconds=10, client_cpu_seconds=4, scalability_signals=[]),
+            dict(coordinate, concurrency=1024, throughput_ops_per_sec=106, latency_ms={"p95": 28},
+                 server_cpu_seconds=10, client_cpu_seconds=10, scalability_status="incomplete",
+                 scalability_signals=["concurrency_shortfall"]),
+        ]
+        with mock.patch.object(runner, "cpu_assignment", return_value=(0,)), \
+             mock.patch.object(runner, "cpu_quota", return_value="max 100000"):
+            runner.mark_scalability_bottlenecks(config, rows)
+        self.assertEqual(rows[1]["scalability_signals"], ["server_saturation"])
+        self.assertEqual(rows[2]["scalability_signals"],
+                         ["concurrency_shortfall", "client_bottleneck", "server_saturation"])
+
+    def test_scalability_continues_after_server_startup_failure(self):
+        runner = load_runner_module()
+        config = runner.parse_args(["--profile", "scalability", "--transports", "grpc", "--concurrency", "256",
+                                    "--scenarios", runner.SCALABILITY_SUSPENDED])
+        with mock.patch.object(runner, "fd_capacity", return_value=(4096, 640)), \
+             mock.patch.object(runner, "SutProcess", side_effect=ValueError("server startup failed")), \
+             mock.patch.object(runner, "ensure_executable", return_value=Path("driver")), \
+             mock.patch.object(runner, "write_reports") as reports:
+            status = runner.run_scalability_profile(config)
+        self.assertEqual(status, 2)
+        rows = reports.call_args.args[0]
+        self.assertEqual([row["server_execution_mode"] for row in rows], ["sync", "async"])
+        self.assertTrue(all("coordinate_failed" in row["scalability_signals"] for row in rows))
+
+    @unittest.skipUnless(os.environ.get("A2A_PERF_TEST_ASIO") == "1", "requires Asio performance build")
+    def test_scalability_wire_holds_subscriptions_and_reports_capacity(self):
+        runner = load_runner_module()
+        scenarios = (runner.SCALABILITY_SUSPENDED, runner.SCALABILITY_SUBSCRIPTIONS)
+        with tempfile.TemporaryDirectory() as directory:
+            subprocess.run([str(RUNNER), "--profile", "scalability", "--transports", "http_json",
+                            "--scenarios", ",".join(scenarios), "--concurrency", "4", "--duration-seconds", "0.8",
+                            "--warmup-seconds", "0.1", "--stream-hold-ms", "100", "--client-coordinators", "2",
+                            "--report-dir", directory],
+                           cwd=ROOT, check=True, capture_output=True, text=True)
+            results = json.loads((Path(directory) / "results.json").read_text())["results"]
+            with (Path(directory) / "results.csv").open() as csv_file:
+                csv_rows = list(csv.DictReader(csv_file))
+            self.assertEqual(len(csv_rows), 4)
+        self.assertEqual({(row["scenario"], row["server_execution_mode"]) for row in results},
+                         {(scenario, mode) for scenario in scenarios for mode in COMPARISON_MODES})
+        for row in results:
+            self.assertEqual(row["client_execution_mode"], "async")
+            self.assertEqual(row["client_coordinators"], 2)
+            self.assertEqual(row["peak_outstanding_requests"], 4)
+            self.assertGreater(row["mean_outstanding_requests"], 3.6)
+            self.assertGreater(row["completed_in_window"], 0)
+            self.assertEqual(row["server_admitted_requests"], row["operations"])
+            self.assertEqual(row["server_admitted_warmup_requests"], row["warmup_operations"])
+            if row["scenario"] == runner.SCALABILITY_SUBSCRIPTIONS:
+                self.assertEqual(row["operations"], 4)
+                self.assertEqual(row["peak_established_subscriptions"], 4)
+                self.assertEqual(row["warmup_scenario"], "GetTask_ExistingTask")
+                self.assertGreater(row["mean_established_subscriptions"], 3.6)
+                self.assertGreaterEqual(row["latency_ms"]["p50"], 100)
+                self.assertGreater(row["first_event_latency_ms"]["p99"], 0)
+
+    @unittest.skipUnless(os.environ.get("A2A_PERF_TEST_ASIO") == "1", "requires Asio performance build")
+    def test_scalability_wire_counts_finite_stream_completions_in_window(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = subprocess.run([str(RUNNER), "--profile", "scalability", "--transports", "grpc",
+                                  "--scenarios", "SendStreamingMessage_FiniteStream", "--concurrency", "4",
+                                  "--client-coordinators", "2", "--duration-seconds", "0.3", "--warmup-seconds", "0",
+                                  "--report-dir", directory],
+                                 cwd=ROOT, capture_output=True, text=True)
+            self.assertIn(run.returncode, (0, 2), run.stderr)
+            results = json.loads((Path(directory) / "results.json").read_text())["results"]
+        self.assertEqual({row["server_execution_mode"] for row in results}, set(COMPARISON_MODES))
+        for row in results:
+            self.assertEqual(row["operations"], row["success"])
+            self.assertEqual(row["client_coordinators"], 2)
+            self.assertEqual(row["server_admitted_requests"], row["operations"])
+            self.assertGreater(row["completed_in_window"], 0)
+            self.assertAlmostEqual(row["throughput_ops_per_sec"], row["completed_in_window"] / 0.3)
+            self.assertGreater(row["stream_completion_latency_ms"]["p99"], 0)
+
+    @unittest.skipUnless(os.environ.get("A2A_PERF_TEST_ASIO") == "1", "requires Asio performance build")
+    def test_scalability_wire_keeps_overload_errors_for_both_modes(self):
+        runner = load_runner_module()
+        with tempfile.TemporaryDirectory() as directory:
+            run = subprocess.run([str(RUNNER), "--profile", "scalability", "--transports", "http_json",
+                                  "--scenarios", runner.SCALABILITY_SUSPENDED, "--concurrency", "4",
+                                  "--http-pending-limit", "1", "--duration-seconds", "0.5", "--warmup-seconds", "0.2",
+                                  "--report-dir", directory], cwd=ROOT, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 2, run.stderr)
+            results = json.loads((Path(directory) / "results.json").read_text())["results"]
+        self.assertEqual({row["server_execution_mode"] for row in results}, set(COMPARISON_MODES))
+        for row in results:
+            self.assertGreater(row["overload_errors"], 0)
+            self.assertEqual(row["operations"], row["success"] + row["errors"])
+            self.assertIn("graceful_overload", row["scalability_signals"])
+            self.assertEqual(row["overload_errors"], row["operations"] - row["server_admitted_requests"])
+            warmup = row["warmup_error_breakdown"]["overload_errors"]
+            self.assertEqual(warmup["count"], row["warmup_errors"])
+            self.assertGreater(warmup["count"], 0)
+            self.assertEqual(warmup["samples"][0]["http_status"], 503)
+            self.assertEqual(warmup["count"], sum(sample["count"] for sample in warmup["samples"]))
+
+    @unittest.skipUnless(os.environ.get("A2A_PERF_TEST_ASIO") == "1", "requires Asio performance build")
+    def test_scalability_keeps_grpc_pending_limit_warmup_status(self):
+        runner = load_runner_module()
+        with tempfile.TemporaryDirectory() as directory:
+            run = subprocess.run([str(RUNNER), "--profile", "scalability", "--transports", "grpc",
+                                  "--scenarios", runner.SCALABILITY_SUSPENDED, "--concurrency", "8",
+                                  "--dispatcher-pending-limit", "1", "--duration-seconds", "0.2",
+                                  "--warmup-seconds", "0.2", "--report-dir", directory],
+                                 cwd=ROOT, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 2, run.stderr)
+            results = json.loads((Path(directory) / "results.json").read_text())["results"]
+        sync, asynchronous = sorted(results, key=lambda row: row["server_execution_mode"], reverse=True)
+        self.assertEqual(sync["warmup_errors"], 0)
+        warmup = asynchronous["warmup_error_breakdown"]["overload_errors"]
+        self.assertGreater(warmup["count"], 0)
+        self.assertEqual(warmup["count"], asynchronous["warmup_errors"])
+        self.assertEqual(warmup["count"] + asynchronous["server_admitted_warmup_requests"],
+                         asynchronous["warmup_operations"])
+        self.assertEqual(warmup["samples"][0]["protocol_code"], "14")
+        self.assertEqual(warmup["samples"][0]["message"], "Async dispatcher coroutine capacity exceeded")
+        self.assertIn("graceful_overload", asynchronous["scalability_signals"])
+        self.assertNotIn("server_resource_exhaustion", asynchronous["scalability_signals"])
+
+    @unittest.skipUnless(os.environ.get("A2A_PERF_TEST_ASIO") == "1", "requires Asio performance SUT")
+    def test_four_client_server_combinations_with_warmup(self):
+        runner = load_runner_module()
+        scenarios = (*runner.ASYNC_CLIENT_SCENARIOS, *runner.WIRE_OBSERVER_SCENARIOS)
+        with tempfile.TemporaryDirectory() as directory:
+            subprocess.run([str(RUNNER), "--server-modes", "sync,async", "--client-modes", "sync,async",
+                            "--repetitions", "1", "--transports", "grpc,http_json,jsonrpc",
+                            "--store-backends", "inmemory", "--scenarios", ",".join(scenarios),
+                            "--requests", str(COMPARISON_REQUESTS), "--concurrency", "4", "--warmup-seconds", "0.01",
+                            "--report-dir", directory], cwd=ROOT, check=True, capture_output=True, text=True)
+            report = json.loads((Path(directory) / "results.json").read_text())
+            wire = [row for row in report["results"] if row["transport_path"] != "in_process"]
+            expected = {
+                (scenario, transport, client, server)
+                for transport in runner.TRANSPORTS
+                for scenario in runner.wire_scenarios_for_transport(transport, scenarios)
+                for client in (COMPARISON_MODES if scenario in runner.ASYNC_CLIENT_SCENARIOS else ("observer",))
+                for server in COMPARISON_MODES
+            }
+            self.assertEqual(len(expected), len(wire))
+            self.assertEqual(expected, {(row["scenario"], row["transport"], row["client_execution_mode"],
+                                         row["server_execution_mode"]) for row in wire})
+            self.assertTrue(any(row["scenario"] == TASK_CREATION_SCENARIO for row in wire))
+            self.assertTrue(all(row["operations"] == row["success"] == COMPARISON_REQUESTS and row["errors"] == 0
+                                for row in wire))
+            comparisons = report["sync_async_comparisons"]
+            expected_pairs = {(scenario, transport, client) for scenario, transport, client, _ in expected}
+            self.assertEqual(len(expected_pairs), len(comparisons))
+            self.assertEqual(expected_pairs, {(row["scenario"], row["transport"], row["client_execution_mode"])
+                                              for row in comparisons})
+            for row in comparisons:
+                self.assertIsNotNone(row["throughput_ratio"])
+                self.assertEqual(set(COMPARISON_MODES), set(row["modes"]))
+                self.assertTrue(all(mode["valid"] for mode in row["modes"].values()))
+            with (Path(directory) / "results.csv").open() as csv_file:
+                csv_rows = list(csv.DictReader(csv_file))
+            self.assertEqual(expected, {(row["scenario"], row["transport"], row["client_execution_mode"],
+                                         row["server_execution_mode"]) for row in csv_rows
+                                        if row["transport_path"] != "in_process"})
+            summary = (Path(directory) / "summary.md").read_text()
+            self.assertIn("| Client | Sync server ops/s |", summary)
+            self.assertIn("Ops/s range sync / async", summary)
+            for scenario, transport, client in expected_pairs:
+                self.assertIn(f"| {scenario} | {transport} | inmemory | 4 | {client} |", summary)
+
+    @unittest.skipUnless(os.environ.get("A2A_PERF_TEST_ASIO") == "1", "requires Asio performance build")
+    def test_task_creation_checks_task_id_and_keeps_warmup_out_of_measurement(self):
+        for mode in COMPARISON_MODES:
+            with self.subTest(mode=mode, phase="warmup"):
+                message_ids, result = self.run_task_creation_with_missing_id(mode, TASK_CREATION_WARMUP_PREFIX)
+                self.assertCountEqual(self.task_creation_ids(TASK_CREATION_WARMUP_PREFIX, 2), message_ids)
+                self.assertEqual((0, 0, 1), (result["operations"], result["success"], result["errors"]))
+            with self.subTest(mode=mode, phase="measurement"):
+                message_ids, result = self.run_task_creation_with_missing_id(mode, TASK_CREATION_MESSAGE_PREFIX)
+                self.assertCountEqual(self.task_creation_ids(TASK_CREATION_WARMUP_PREFIX, 2), message_ids[:2])
+                self.assertCountEqual(self.task_creation_ids(TASK_CREATION_MESSAGE_PREFIX, 3), message_ids[2:])
+                self.assertEqual((3, 2, 1), (result["operations"], result["success"], result["errors"]))
+
+    @staticmethod
+    def task_creation_ids(prefix, count):
+        return [f"{prefix}-{index}" for index in range(count)]
+
+    def run_task_creation_with_missing_id(self, mode, failure_prefix):
+        message_ids = []
+        failed_message_id, = self.task_creation_ids(failure_prefix, 1)
+
+        class TaskCreationHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self):
+                if self.path == DIAGNOSTICS_RESET_PATH:
+                    self.send_response(HTTPStatus.NO_CONTENT)
+                    self.end_headers()
+                    return
+                if self.path != TASK_CREATION_SEND_PATH:
+                    self.send_error(HTTPStatus.NOT_FOUND)
+                    return
+                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                message_id = request["message"]["messageId"]
+                message_ids.append(message_id)
+                response = json.dumps({"task": {} if message_id == failed_message_id else {"id": message_id}}).encode()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(response)))
+                self.end_headers()
+                self.wfile.write(response)
+
+            def log_message(self, *_args):
+                pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), TaskCreationHandler) as server:
+            serving = threading.Thread(target=server.serve_forever)
+            serving.start()
+            try:
+                completed = subprocess.run([
+                    os.environ["A2A_PERF_WIRE_DRIVER"], "--port", str(server.server_port),
+                    "--transport", "http_json", "--client-mode", mode, "--scenarios", TASK_CREATION_SCENARIO,
+                    "--requests", "3", "--concurrency", "2", "--warmup-seconds", "0.01",
+                ], check=True, capture_output=True, text=True, timeout=10)
+            finally:
+                server.shutdown()
+                serving.join()
+        result, = json.loads(completed.stdout)
+        return message_ids, result
+
+    def test_client_modes_preserve_streaming_and_postgres_coverage(self):
+        runner = load_runner_module()
+        with mock.patch.dict(os.environ, {}, clear=True):
+            config = runner.parse_args(["--server-modes", "sync,async", "--client-modes", "sync,async"])
+            self.assertEqual(("sync", "async"), runner.wire_client_modes(config, "GetTask_ExistingTask", "inmemory"))
+            self.assertEqual(("sync",), runner.wire_client_modes(config, "GetTask_ExistingTask", "postgres"))
+            self.assertEqual(("sync",), runner.wire_client_modes(config, "SendStreamingMessage_FiniteStream", "inmemory"))
+            for args in (["--client-modes", "async"], ["--client-modes", "sync,async"],
+                         ["--client-modes", "sync,sync"]):
+                with self.subTest(args=args), self.assertRaises(ValueError):
+                    runner.parse_args(args)
+
+    @unittest.skipUnless(os.environ.get("A2A_PERF_TEST_ASIO") == "1", "requires Asio performance SUT")
+    def test_held_subscriptions_keep_cancellation_latency_separate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            subprocess.run([str(RUNNER), "--server-modes", "sync,async", "--repetitions", "1",
+                            "--transports", "grpc,http_json,jsonrpc", "--store-backends", "inmemory",
+                            "--scenarios", "IdleStream_ClientCancellationLatency", "--requests", "2",
+                            "--concurrency", "2", "--stream-hold-ms", "20", "--report-dir", directory],
+                           cwd=ROOT, check=True, capture_output=True, text=True)
+            report = json.loads((Path(directory) / "results.json").read_text())
+            self.assertEqual(6, len(report["results"]))
+            self.assertTrue(all(row["errors"] == 0 and row["success"] == 2 and row["stream_hold_ms"] == 20
+                                and row["measured_duration_seconds"] >= 0.02 for row in report["results"]))
+            self.assertEqual(20, report["metadata"]["stream_hold_ms"])
+
+    def test_comparison_summary_pairs_modes_without_duplicate_raw_rows(self):
+        runner = load_runner_module()
+        rows = []
+        for mode, throughput, threads in (("sync", 100, 10), ("async", 200, 5)):
+            row = self.make_result("inmemory", None, "wire_grpc", "grpc", 4, throughput, 2)
+            row.update(server_execution_mode=mode, client_execution_mode="sync", configured_requests=10,
+                       configured_duration_seconds=0, repetition=1, server_peak_threads=threads,
+                       executor_mode="native_coroutine" if mode == "async" else "synchronous",
+                       first_event_latency_ms={"p50": 0.5, "p95": 1})
+            rows.append(row)
+        metadata = {"sdk_commit_sha": "test", "host": {"os": "test", "cpu": "test"},
+                    "server_modes": ("sync", "async"), "repetitions": 1}
+        summary = runner.render_markdown_summary(rows, metadata)
+        self.assertIn("100.00 | 200.00 | 2.00×", summary)
+        self.assertIn("Single measurement per mode; no variation estimate", summary)
+        self.assertNotIn("100–100", summary)
+        self.assertIn("10 / 5", summary)
+        self.assertIn("0.5000 / 0.5000", summary)
+        self.assertNotIn("## Detailed matrix results", summary)
+        self.assertNotIn("## Wire results", summary)
+        self.assertEqual(3, summary.count("| scenario | grpc | inmemory | 4 |"))
+        postgres = {**rows[0], "store_backend": "postgres", "postgres_pool_size": 4}
+        summary = runner.render_markdown_summary([*rows, postgres], metadata)
+        self.assertIn("PostgreSQL async is n/a (not measured)", summary)
+        self.assertIn("## Wire results — PostgreSQL", summary)
+        self.assertNotIn("| scenario | grpc | postgres |", summary)
+        scaling = [{**row, "concurrency": concurrency} for row in rows for concurrency in (16, 1, 4)]
+        self.assertEqual([1, 4, 16], [row["concurrency"] for row in runner.sync_async_comparisons(scaling, 1)])
+
+    def test_sync_async_medians_include_regressions_and_reject_invalid_pairs(self):
+        runner = load_runner_module()
+        rows = []
+        for mode, throughputs in (("sync", (10, 100, 20)), ("async", (12, 8, 10))):
+            for repetition, throughput in enumerate(throughputs, 1):
+                row = self.make_result("inmemory", None, "wire_grpc", "grpc", 4, throughput, 2)
+                row.update(server_execution_mode=mode, client_execution_mode="sync",
+                           configured_requests=10, configured_duration_seconds=0, repetition=repetition)
+                rows.append(row)
+        comparison = runner.sync_async_comparisons(rows, 3)[0]
+        self.assertEqual(0.5, comparison["throughput_ratio"])
+        self.assertEqual(20, comparison["modes"]["sync"]["throughput_ops_per_sec"])
+        self.assertEqual(10, comparison["modes"]["sync"]["throughput_min"])
+        self.assertEqual(100, comparison["modes"]["sync"]["throughput_max"])
+        self.assertIsNone(comparison["modes"]["async"]["server_peak_threads"])
+        self.assertTrue(all(row["async_vs_sync_throughput_ratio"] == 0.5 for row in rows))
+        for change in ({"errors": 1}, {"success": 9}, {"operations": 9, "success": 9},
+                       {"repetition": 2}, {"throughput_ops_per_sec": float("nan")}):
+            with self.subTest(change=change):
+                modified = [dict(row) for row in rows]
+                modified[-1].update(change)
+                self.assertIsNone(runner.sync_async_comparisons(modified, 3)[0]["throughput_ratio"])
+        self.assertIsNone(runner.sync_async_comparisons(rows[:-1], 3)[0]["throughput_ratio"])
+        self.assertIsNone(runner.sync_async_comparisons(rows[:3], 3)[0]["throughput_ratio"])
+        unmatched = [dict(row) for row in rows]
+        for row in unmatched[3:]:
+            row["client_execution_mode"] = "async"
+        self.assertTrue(all(row["throughput_ratio"] is None for row in runner.sync_async_comparisons(unmatched, 3)))
+
+    def test_comparison_configuration_and_cpu_budget(self):
+        runner = load_runner_module()
+        with mock.patch.dict(os.environ, {}, clear=True):
+            config = runner.parse_args(["--server-modes", "sync,async"])
+            self.assertEqual(1, config.repetitions)
+            self.assertEqual(3, runner.parse_args(["--server-modes", "sync,async", "--repetitions", "3"]).repetitions)
+            with self.assertRaisesRegex(ValueError, "no async wire scenario"):
+                runner.validate_runnable_plan(runner.parse_args([
+                    "--server-modes", "async", "--store-backends", "postgres"]))
+            for args in (["--repetitions", "0"], ["--server-modes", "sync,sync"],
+                         ["--profile", "postgres-tail", "--server-modes", "sync,async"]):
+                with self.subTest(args=args), self.assertRaises(ValueError):
+                    runner.parse_args(args)
+        if hasattr(os, "sched_getaffinity"):
+            with mock.patch.object(os, "sched_getaffinity", return_value={2, 3, 4}), \
+                 mock.patch.object(runner, "cpu_quota", return_value="200000 100000"):
+                self.assertEqual((2,), runner.cpu_assignment(config, "client"))
+                self.assertEqual((3,), runner.cpu_assignment(config, "server"))
+
+    def test_main_fails_for_incomplete_operations_or_missing_planned_modes(self):
+        runner = load_runner_module()
+        for failure in ("incomplete", "missing_sync", "missing_async", "operation_error"):
+            def wire_results(config, *_args):
+                mode = config.server_mode
+                if failure == f"missing_{mode}":
+                    return []
+                row = self.make_result("inmemory", None, "wire_grpc", "grpc", 1, 10, 2)
+                row.update(scenario=runner.ASYNC_SCENARIOS[0], server_execution_mode=mode,
+                           client_execution_mode="sync", configured_requests=10, configured_duration_seconds=0)
+                if failure == "incomplete" and mode == "async":
+                    row.update(success=9, operations=9)
+                if failure == "operation_error" and mode == "async":
+                    row.update(success=9, errors=1)
+                return [row]
+            with self.subTest(failure=failure), \
+                 mock.patch.object(runner, "ensure_executable"), \
+                 mock.patch.object(runner, "run_driver", return_value=[]), \
+                 mock.patch.object(runner, "run_wire_driver", side_effect=wire_results), \
+                 mock.patch.object(runner, "write_reports"), \
+                 mock.patch.object(runner, "find_available_sut_port", return_value=1234), \
+                 mock.patch("sys.stderr", io.StringIO()) as stderr:
+                self.assertEqual(2, runner.main(["--server-modes", "sync,async", "--repetitions", "1",
+                    "--transports", "grpc", "--store-backends", "inmemory", "--concurrency", "1",
+                    "--requests", "10", "--scenarios", runner.ASYNC_SCENARIOS[0]]))
+                if failure == "operation_error":
+                    self.assertIn("1 operation errors", stderr.getvalue())
+                    self.assertIn(f"scenario={runner.ASYNC_SCENARIOS[0]}", stderr.getvalue())
+
+    @unittest.skipUnless(os.environ.get("A2A_PERF_TEST_ASIO") == "1", "requires Asio performance SUT")
+    def test_sync_async_wire_reports(self):
+        with tempfile.TemporaryDirectory() as directory:
+            subprocess.run([str(RUNNER), "--server-modes", "sync,async", "--repetitions", "2",
+                            "--transports", "grpc,http_json,jsonrpc", "--store-backends", "inmemory",
+                            "--scenarios", ",".join(load_runner_module().WIRE_SCENARIOS),
+                            "--requests", "2", "--concurrency", "1", "--warmup-seconds", "0.001",
+                            "--report-dir", directory], cwd=ROOT, check=True, capture_output=True, text=True)
+            report = json.loads((Path(directory) / "results.json").read_text())
+            wire = [row for row in report["results"] if row["transport_path"] != "in_process"]
+            self.assertEqual(196, len(wire))
+            self.assertTrue(all(row["success"] == 2 and row["errors"] == 0 for row in wire))
+            self.assertEqual({"sync", "async"}, {row["server_execution_mode"] for row in wire})
+            self.assertEqual({"native_coroutine"}, {row["executor_mode"] for row in wire
+                                                     if row["server_execution_mode"] == "async"})
+            self.assertEqual(49, len(report["sync_async_comparisons"]))
+            self.assertTrue(all(row["throughput_ratio"] is not None for row in report["sync_async_comparisons"]))
+            with (Path(directory) / "results.csv").open() as csv_file:
+                csv_rows = list(csv.DictReader(csv_file))
+            self.assertTrue(all(row["async_vs_sync_throughput_ratio"] for row in csv_rows
+                                if row["server_execution_mode"] == "async"))
+            summary = (Path(directory) / "summary.md").read_text()
+            self.assertIn("## Sync / async server comparison", summary)
+            self.assertIn("Server RSS KiB", summary)
+
     def test_diagnostics_and_normal_runs_use_separate_matching_builds(self):
         runner = load_runner_module()
         config = SimpleNamespace(store_backends=("inmemory",))
@@ -110,7 +650,7 @@ class PerformanceRunnerTest(unittest.TestCase):
         sut_context.__enter__.return_value = sut
         config = SimpleNamespace(scenarios=("SubscribeToTask_FirstEventLatency",), requests=1,
                                  warmup_seconds=0, duration_seconds=0, wire_driver_timeout_seconds=1,
-                                 report_dir=Path("."))
+                                 report_dir=Path("."), server_mode="sync", client_modes=("sync",))
         with mock.patch.dict(os.environ, {"A2A_SUBSCRIPTION_DIAGNOSTICS": "1"}), \
              mock.patch.object(runner, "ensure_wire_driver", return_value=Path("wire-driver")), \
              mock.patch.object(runner, "SutProcess", return_value=sut_context), \
@@ -142,7 +682,7 @@ class PerformanceRunnerTest(unittest.TestCase):
             contexts.append(context)
         config = SimpleNamespace(scenarios=scenarios, requests=1, warmup_seconds=0,
                                  duration_seconds=0, wire_driver_timeout_seconds=1,
-                                 report_dir=Path("."))
+                                 report_dir=Path("."), server_mode="sync", client_modes=("sync",))
 
         def driver_result(command, *_args, **_kwargs):
             scenario = command[command.index("--scenarios") + 1]
@@ -169,15 +709,15 @@ class PerformanceRunnerTest(unittest.TestCase):
         self.assertNotEqual(results[0]["server_subscription_diagnostics"],
                             results[1]["server_subscription_diagnostics"])
 
-    def test_wire_scenarios_share_one_sut_without_subscription_diagnostics(self):
+    def test_task_creation_gets_fresh_sut_while_read_scenarios_share_one(self):
         runner = load_runner_module()
-        scenarios = ("SendMessage_CreateTask", "GetTask_ExistingTask")
+        scenarios = (TASK_CREATION_SCENARIO, "GetTask_ExistingTask", "ListTasks_NoPagination")
         sut = SimpleNamespace(host="127.0.0.1", port=1234, log_path=Path("sut.log"))
         context = mock.MagicMock()
         context.__enter__.return_value = sut
         config = SimpleNamespace(scenarios=scenarios, requests=1, warmup_seconds=0,
                                  duration_seconds=0, wire_driver_timeout_seconds=1,
-                                 report_dir=Path("."))
+                                 report_dir=Path("."), server_mode="sync", client_modes=("sync",))
 
         def driver_result(command, *_args, **_kwargs):
             scenario = command[command.index("--scenarios") + 1]
@@ -185,13 +725,14 @@ class PerformanceRunnerTest(unittest.TestCase):
 
         with mock.patch.dict(os.environ, {}, clear=True), \
              mock.patch.object(runner, "ensure_wire_driver", return_value=Path("wire-driver")), \
+             mock.patch.object(runner, "find_available_sut_port", return_value=2345), \
              mock.patch.object(runner, "SutProcess", return_value=context) as sut_process, \
              mock.patch.object(runner, "run_command_json", side_effect=driver_result) as run_command:
             results = runner.run_wire_driver(config, "grpc", "inmemory", 1, 1, 1234)
 
         self.assertEqual(scenarios, tuple(result["scenario"] for result in results))
         self.assertTrue(all(result["driver_type"] == "wire_tck_sut" for result in results))
-        sut_process.assert_called_once()
+        self.assertEqual([1234, 2345], [call.args[2] for call in sut_process.call_args_list])
         self.assertEqual(len(scenarios), run_command.call_count)
 
     def test_wire_scenarios_reject_rows_for_another_selected_scenario(self):
@@ -202,7 +743,7 @@ class PerformanceRunnerTest(unittest.TestCase):
         context.__enter__.return_value = sut
         config = SimpleNamespace(scenarios=scenarios, requests=1, warmup_seconds=0,
                                  duration_seconds=0, wire_driver_timeout_seconds=1,
-                                 report_dir=Path("."))
+                                 report_dir=Path("."), server_mode="sync", client_modes=("sync",))
         for returned_scenario in (scenarios[1], "unknown", None):
             with self.subTest(returned_scenario=returned_scenario), \
                  mock.patch.dict(os.environ, {}, clear=True), \
@@ -572,7 +1113,7 @@ class PerformanceRunnerTest(unittest.TestCase):
 
     def test_run_wire_driver_skips_selection_without_wire_scenarios(self):
         runner = load_runner_module()
-        config = mock.Mock()
+        config = mock.Mock(server_modes=("sync",), server_mode="sync", client_modes=("sync",))
         config.scenarios = ("PushNotify_EndToEndManyConfigs",)
 
         with mock.patch.object(runner, "ensure_wire_driver") as ensure_wire_driver:
@@ -585,7 +1126,7 @@ class PerformanceRunnerTest(unittest.TestCase):
 
     def test_run_wire_driver_requires_http_reuse_diagnostics(self):
         runner = load_runner_module()
-        config = mock.Mock()
+        config = mock.Mock(server_modes=("sync",), server_mode="sync", client_modes=("sync",))
         config.scenarios = ("GetTask_ExistingTask",)
         config.requests = 1
         config.warmup_seconds = 0.0
@@ -795,6 +1336,17 @@ class PerformanceRunnerTest(unittest.TestCase):
         self.assertEqual(5, config.repetitions)
         self.assertEqual(runner.POSTGRES_WRITE_SCENARIOS, config.scenarios)
         self.assertEqual(80, runner.postgres_tail_expected_rows(config))
+
+    def test_postgres_profiles_allow_explicit_ci_concurrency(self):
+        runner = load_runner_module()
+        environment = {"A2A_PERF_CONCURRENCY": "16,64,256"}
+        with mock.patch.dict(os.environ, environment, clear=True):
+            tail = runner.parse_args(["--profile", "postgres-tail"])
+            write = runner.parse_args(["--profile", "postgres-write", "--concurrency", "1,16,64,256"])
+        self.assertEqual((16, 64, 256), tail.concurrency_levels)
+        self.assertEqual((1, 16, 64, 256), write.concurrency_levels)
+        self.assertEqual(225, runner.postgres_tail_expected_rows(tail))
+        self.assertEqual(80, runner.postgres_tail_expected_rows(write))
 
     def test_push_config_fanout_can_be_overridden_for_list_scaling(self):
         runner = load_runner_module()

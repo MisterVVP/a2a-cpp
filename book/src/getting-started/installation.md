@@ -1,7 +1,10 @@
 # Installation and Build
 
-This page describes the current development build toward `v0.6.0`. In stable
+This page describes the SDK `v0.6.0` release candidate. In stable
 `v0.5.2`, simdjson is required only when signing is enabled.
+
+Check out `release/v0.6.0` or the full reviewed candidate commit before following
+the source-build instructions. The candidate does not require a `v0.6.0` tag.
 
 ## Choose an integration method
 
@@ -18,9 +21,9 @@ Install these tools before configuring the repository:
 
 - CMake 3.25 or newer.
 - A C++20 compiler: GCC, Clang, AppleClang, or Visual Studio 2022.
-- Protobuf with `protoc`.
+- gRPC C++ 1.86.0 or newer with `grpc_cpp_plugin`, plus its matching Protobuf
+  and Abseil CMake packages and the corresponding `protoc`.
 - simdjson 3.0 or newer (required even with signing disabled).
-- gRPC C++ with `grpc_cpp_plugin`.
 - libcurl when using the built-in HTTP, JSON-RPC, or SSE clients.
 - `clang-format` and `clang-tidy` for contributor validation.
 - Optional: Doxygen for API reference generation.
@@ -30,12 +33,16 @@ Install these tools before configuring the repository:
 
 ```bash
 ./scripts/install_build_deps.sh
+export CMAKE_PREFIX_PATH="$HOME/.local/a2a-deps/grpc${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
 cmake --version
 ```
 
-The automatic installer supports Debian 12+ and Ubuntu 24.04+, whose packages
-provide simdjson 3.0+ and CMake 3.25+. It rejects older releases before installing
-packages.
+The installer supports Debian 12+ and Ubuntu 24.04+. It installs build tools and
+system libraries with apt, then builds gRPC 1.86.0 with the upstream release's
+Protobuf, Abseil, RE2, and c-ares revisions. The default prefix is
+`$HOME/.local/a2a-deps/grpc`. Set `A2A_GRPC_INSTALL_PREFIX` to install elsewhere
+and use that prefix in `CMAKE_PREFIX_PATH`. Set `A2A_GRPC_BUILD_JOBS` to change the
+dependency build's default parallelism of two jobs.
 
 On older releases or other distributions, install the prerequisites above manually.
 Ubuntu 22.04 and Debian 11 package simdjson versions below 3.0; build a compatible
@@ -59,7 +66,18 @@ The same script also supports Windows when run from Git Bash.
 ### macOS
 
 ```bash
-brew install cmake ninja protobuf grpc re2 abseil curl simdjson
+brew install cmake ninja grpc curl simdjson
+```
+
+If Homebrew supplies gRPC older than 1.86.0, build the pinned dependency stack
+with the same installer used by the macOS CI job:
+
+```bash
+brew install cmake ninja openssl@3 curl simdjson
+CMAKE_PREFIX_PATH="$(brew --prefix openssl@3)" cmake \
+  -DA2A_GRPC_INSTALL_PREFIX="$HOME/.local/a2a-deps/grpc" \
+  -P cmake/InstallGrpc.cmake
+export CMAKE_PREFIX_PATH="$HOME/.local/a2a-deps/grpc${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
 ```
 
 When enabling PostgreSQL-backed stores, also install the PostgreSQL client package:
@@ -80,7 +98,9 @@ The script first checks `VCPKG_ROOT`, then searches for `vcpkg.exe` or `vcpkg` o
 
 Override `VCPKG_ROOT`, `VCPKG_TARGET_TRIPLET`, or `VCPKG_HOST_TRIPLET` before running the script when needed. Keep the resolved `VCPKG_ROOT` value for the CMake configuration step below; do not reset it to `$HOME/vcpkg` when the script found vcpkg elsewhere.
 
-The root manifest does not install PostgreSQL client libraries. For PostgreSQL-enabled Windows builds, use a vcpkg manifest that includes `libpq`, or consume the SDK through the repository overlay port with its `postgres-store` feature. See [Build with vcpkg](../build/vcpkg.md#enable-postgresql-store-support).
+For PostgreSQL-enabled Windows builds, select the root manifest's
+`postgres-store` feature and enable `A2A_ENABLE_POSTGRES_STORE`, or select the
+overlay port's `postgres-store` feature. See [Build with vcpkg](../build/vcpkg.md#enable-optional-features).
 
 ## Configure from source
 
@@ -95,10 +115,10 @@ cmake -S . -B build \
 On macOS, use the same Homebrew prefixes validated by CI:
 
 ```bash
+CMAKE_PREFIX_PATH="${CMAKE_PREFIX_PATH:+$CMAKE_PREFIX_PATH:}$(brew --prefix):$(brew --prefix curl)" \
 cmake -S . -B build -G Ninja \
   -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-  -DCMAKE_PREFIX_PATH="$(brew --prefix);$(brew --prefix curl)"
+  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 ```
 
 When `A2A_ENABLE_POSTGRES_STORE=ON`, append `$(brew --prefix libpq)` to `CMAKE_PREFIX_PATH`.
@@ -178,3 +198,15 @@ For documentation-only mdBook changes, build the book:
 ```bash
 mdbook build book
 ```
+
+## Optional async server package
+
+The SDK v0.6.0 candidate keeps synchronous builds as the default. Async unary
+clients are in `a2a::client`. Coroutine execution, native async gRPC, and the
+event-driven HTTP/SSE server additionally require Boost 1.92.0+,
+`-DA2A_ENABLE_ASIO=ON`, and linking `a2a::asio`.
+
+With vcpkg, select `a2a-cpp[asio]` or `a2a-cpp[asio,postgres-store]` from the
+repository overlay. See [async consumers](../build/consumers.md#async-consumers-sdk-v060)
+and the [coroutine guide](../server/asio-coroutines.md) for dependency and
+standard-library requirements. PostgreSQL I/O remains synchronous.
