@@ -1,0 +1,27 @@
+name: Restore a prebuilt macOS gRPC prefix
+description: Reuse an exact gRPC dependency build from a trusted CI push
+inputs:
+  name:
+    description: Artifact name derived from the exact dependency cache key
+    required: true
+  prefix:
+    description: Destination for the installed gRPC and Protobuf prefix
+    required: true
+  cache-hit:
+    description: Whether the regular Actions cache already restored the prefix
+    required: true
+outputs:
+  available:
+    description: Whether a trusted artifact can be reused
+    value: ${{ steps.restore.outputs.available }}
+runs:
+  using: composite
+  steps:
+    - id: restore
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ARTIFACT_NAME: ${{ inputs.name }}
+        INSTALL_PREFIX: ${{ inputs.prefix }}
+        CACHE_HIT: ${{ inputs.cache-hit }}
+      run: bash "$GITHUB_ACTION_PATH/restore.sh"
