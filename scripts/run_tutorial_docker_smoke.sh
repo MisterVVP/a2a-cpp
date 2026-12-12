@@ -6,4 +6,8 @@ cleanup() {
   docker compose -f "${compose_file}" down --volumes --remove-orphans || true
 }
 trap cleanup EXIT INT TERM
-docker compose -f "${compose_file}" run --build --rm tutorials-smoke
+build_args=(--build)
+if [[ "${1:-}" == "--use-built-images" ]]; then
+  build_args=()
+fi
+docker compose -f "${compose_file}" run "${build_args[@]}" --rm tutorials-smoke

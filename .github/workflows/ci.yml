@@ -103,6 +103,19 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CLANG_TIDY_JOBS: "2"
+          # These sources are built in the benchmark, example, package, Windows,
+          # signing or diagnostics configurations.
+          CLANG_TIDY_OPTIONAL_SOURCES: |
+            benchmarks/bench_async_dispatcher.cpp
+            benchmarks/bench_request_pipeline.cpp
+            examples/apps/asio_executor/main.cpp
+            examples/apps/async_unary_client/main.cpp
+            src/core/agent_card/agent_card_json.cpp
+            tests/package_consumer/main.cpp
+            tests/unit/agent_card_signing_test.cpp
+            tests/unit/curl_windows_readiness_test.cpp
+            tests/unit/subscription_diagnostics_test.cpp
         run: ./scripts/run_clang_tidy_changed.sh "$PR_BASE_SHA" build
       - name: Run clang-tidy on all source files with fast profile
         if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.clang_tidy_profile == 'split')
@@ -564,7 +577,7 @@ jobs:
 
   macos-build:
     name: ${{ matrix.asio == 'OFF' && 'macos-build' || 'macos-asio-build' }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15
     permissions:
       actions: read
       contents: read
@@ -578,11 +591,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - asio: 'OFF'
-            runner: macos-15-intel
-          - asio: 'ON'
-            runner: macos-15
+        asio: ['OFF', 'ON']
     steps:
       - uses: actions/checkout@v6
       - name: Install dependencies
@@ -595,7 +604,15 @@ jobs:
           if [[ "${{ matrix.asio }}" == "ON" ]]; then
             packages+=(boost llvm)
           fi
-          brew install "${packages[@]}"
+          missing=()
+          for package in "${packages[@]}"; do
+            if [[ -z "$(brew list --versions "$package")" ]]; then
+              missing+=("$package")
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            brew install "${missing[@]}"
+          fi
           echo "$(brew --prefix bash)/bin" >> "$GITHUB_PATH"
       - name: Select and fingerprint the macOS toolchain
         id: macos-toolchain
@@ -616,7 +633,7 @@ jobs:
         id: macos-grpc
         with:
           path: ${{ runner.temp }}/a2a-grpc
-          key: ${{ matrix.asio == 'OFF' && 'macos-15' || matrix.runner }}-${{ runner.arch }}-grpc-asio-${{ matrix.asio }}-${{ steps.macos-toolchain.outputs.fingerprint }}-${{ hashFiles('cmake/GrpcVersion.cmake', 'cmake/InstallGrpc.cmake') }}
+          key: macos-15-${{ runner.arch }}-grpc-asio-${{ matrix.asio }}-${{ steps.macos-toolchain.outputs.fingerprint }}-${{ hashFiles('cmake/GrpcVersion.cmake', 'cmake/InstallGrpc.cmake') }}
       - name: Restore prebuilt gRPC from a trusted branch
         if: steps.macos-grpc.outputs.cache-hit != 'true' || env.PUBLISH_PREBUILT_GRPC == 'true'
         id: prebuilt-grpc
@@ -694,7 +711,31 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$env:VCPKG_ROOT/bootstrap-vcpkg.bat"
       - name: Setup MSVC build environment
-        uses: ilammy/msvc-dev-cmd@v1
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $devCmd = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'Common7\Tools\VsDevCmd.bat'
+          if (-not $devCmd) { throw 'Visual Studio C++ tools were not found' }
+          $setup = Join-Path $env:RUNNER_TEMP 'setup-msvc.cmd'
+          Set-Content -LiteralPath $setup -Encoding ascii -Value @(
+            "@call `"$devCmd`" -no_logo -arch=amd64 -host_arch=amd64 >nul"
+            '@if errorlevel 1 exit /b 1'
+            '@set'
+          )
+          $configured = & cmd.exe /d /c $setup
+          if ($LASTEXITCODE -ne 0) { throw 'VsDevCmd.bat failed' }
+          foreach ($line in $configured) {
+            if ($line -notmatch '^([^=]+)=(.*)$') { continue }
+            $name, $value = $Matches[1], $Matches[2]
+            if ($name -ieq 'Path') {
+              $currentPath = $env:Path -split ';'
+              $added = @($value -split ';' | Where-Object { $_ -and $_ -notin $currentPath })
+              [array]::Reverse($added)
+              $added | Add-Content -LiteralPath $env:GITHUB_PATH
+            } elseif ([Environment]::GetEnvironmentVariable($name) -cne $value) {
+              "$name=$value" | Add-Content -LiteralPath $env:GITHUB_ENV
+            }
+          }
 
       - name: Fingerprint the Windows toolchain
         id: windows-toolchain
