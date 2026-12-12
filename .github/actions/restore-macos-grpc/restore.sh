@@ -16,12 +16,19 @@ fi
 
 while IFS= read -r run_id; do
   [[ -n "$run_id" ]] || continue
-  # Artifact metadata alone cannot distinguish push and pull request runs.
+  # Verify the event before trusting artifacts from the allowlisted branches.
   if ! producer=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" \
-    --jq '[.event, .path] | join(" ")'); then
+    --jq '
+      select(.path == ".github/workflows/ci.yml")
+      | . as $run
+      | select(.event == "push" or (.event == "pull_request" and
+          .head_branch == "release/v0.6.0" and any(.pull_requests[]?;
+          .head.ref == "release/v0.6.0" and .base.ref == "main" and
+          .head.repo.id == $run.repository.id and .base.repo.id == $run.repository.id)))
+      | .id'); then
     continue
   fi
-  [[ "$producer" == "push .github/workflows/ci.yml" ]] || continue
+  [[ "$producer" == "$run_id" ]] || continue
 
   if [[ "$CACHE_HIT" != "true" ]]; then
     staging=$(mktemp -d "${INSTALL_PREFIX}.XXXXXX")

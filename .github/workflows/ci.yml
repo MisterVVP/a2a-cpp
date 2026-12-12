@@ -29,7 +29,6 @@ on:
   push:
     branches:
       - main
-      - release/v0.6.0
     paths-ignore:
       - 'book/**'
       - '**/*.md'
@@ -569,6 +568,13 @@ jobs:
     permissions:
       actions: read
       contents: read
+    env:
+      PUBLISH_PREBUILT_GRPC: >-
+        ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+             (github.event_name == 'pull_request' && github.base_ref == 'main' &&
+              github.head_ref == 'release/v0.6.0' &&
+              github.event.pull_request.head.repo.full_name == github.repository)) &&
+            'true' || 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -612,7 +618,7 @@ jobs:
           path: ${{ runner.temp }}/a2a-grpc
           key: ${{ matrix.asio == 'OFF' && 'macos-15' || matrix.runner }}-${{ runner.arch }}-grpc-asio-${{ matrix.asio }}-${{ steps.macos-toolchain.outputs.fingerprint }}-${{ hashFiles('cmake/GrpcVersion.cmake', 'cmake/InstallGrpc.cmake') }}
       - name: Restore prebuilt gRPC from a trusted branch
-        if: steps.macos-grpc.outputs.cache-hit != 'true' || github.event_name == 'push'
+        if: steps.macos-grpc.outputs.cache-hit != 'true' || env.PUBLISH_PREBUILT_GRPC == 'true'
         id: prebuilt-grpc
         uses: ./.github/actions/restore-macos-grpc
         with:
@@ -632,10 +638,7 @@ jobs:
           path: ${{ runner.temp }}/a2a-grpc
           key: ${{ steps.macos-grpc.outputs.cache-primary-key }}
       - name: Archive gRPC for other branches
-        if: >-
-          github.event_name == 'push' &&
-          (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/v0.6.0') &&
-          steps.prebuilt-grpc.outputs.available != 'true'
+        if: env.PUBLISH_PREBUILT_GRPC == 'true' && steps.prebuilt-grpc.outputs.available != 'true'
         id: archive-grpc
         continue-on-error: true
         run: tar -czf "$RUNNER_TEMP/grpc.tar.gz" -C "$RUNNER_TEMP/a2a-grpc" .
