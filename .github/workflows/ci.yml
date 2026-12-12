@@ -566,6 +566,9 @@ jobs:
   macos-build:
     name: ${{ matrix.asio == 'OFF' && 'macos-build' || 'macos-asio-build' }}
     runs-on: ${{ matrix.runner }}
+    permissions:
+      actions: read
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -608,8 +611,16 @@ jobs:
         with:
           path: ${{ runner.temp }}/a2a-grpc
           key: ${{ matrix.asio == 'OFF' && 'macos-15' || matrix.runner }}-${{ runner.arch }}-grpc-asio-${{ matrix.asio }}-${{ steps.macos-toolchain.outputs.fingerprint }}-${{ hashFiles('cmake/GrpcVersion.cmake', 'cmake/InstallGrpc.cmake') }}
+      - name: Restore prebuilt gRPC from a trusted branch
+        if: steps.macos-grpc.outputs.cache-hit != 'true' || github.event_name == 'push'
+        id: prebuilt-grpc
+        uses: ./.github/actions/restore-macos-grpc
+        with:
+          name: dependency-v1-${{ steps.macos-grpc.outputs.cache-primary-key }}
+          prefix: ${{ runner.temp }}/a2a-grpc
+          cache-hit: ${{ steps.macos-grpc.outputs.cache-hit || 'false' }}
       - name: Install pinned gRPC and Protobuf
-        if: steps.macos-grpc.outputs.cache-hit != 'true'
+        if: steps.macos-grpc.outputs.cache-hit != 'true' && steps.prebuilt-grpc.outputs.available != 'true'
         run: |
           CMAKE_PREFIX_PATH="$(brew --prefix openssl@3)" cmake \
             "-DA2A_GRPC_INSTALL_PREFIX=$RUNNER_TEMP/a2a-grpc" \
@@ -620,6 +631,24 @@ jobs:
         with:
           path: ${{ runner.temp }}/a2a-grpc
           key: ${{ steps.macos-grpc.outputs.cache-primary-key }}
+      - name: Archive gRPC for other branches
+        if: >-
+          github.event_name == 'push' &&
+          (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/v0.6.0') &&
+          steps.prebuilt-grpc.outputs.available != 'true'
+        id: archive-grpc
+        continue-on-error: true
+        run: tar -czf "$RUNNER_TEMP/grpc.tar.gz" -C "$RUNNER_TEMP/a2a-grpc" .
+      - name: Publish prebuilt gRPC
+        if: steps.archive-grpc.outcome == 'success'
+        uses: actions/upload-artifact@v6
+        continue-on-error: true
+        with:
+          name: dependency-v1-${{ steps.macos-grpc.outputs.cache-primary-key }}
+          path: ${{ runner.temp }}/grpc.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
       - name: Configure and build SDK
         env:
           BUILD_TYPE: ${{ matrix.asio == 'ON' && 'Debug' || 'RelWithDebInfo' }}
