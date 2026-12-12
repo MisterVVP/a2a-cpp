@@ -88,6 +88,41 @@ class ChangedClangTidyTest(unittest.TestCase):
             self.log.read_text(encoding="utf-8").splitlines()[3:], [self.source.name]
         )
 
+    def test_compiled_and_optional_sources_keep_changed_file_lint(self) -> None:
+        optional = self.root / "optional.cpp"
+        optional.touch()
+        self.git("add", optional.name)
+        self.source.write_text("int main() { return 1; }\n", encoding="utf-8")
+        self.commit_source("Change configured and optional sources")
+        self.env["CLANG_TIDY_OPTIONAL_SOURCES"] = optional.name
+        (self.root / ".clang-tidy.src").touch()
+        (self.root / "compile_commands.json").write_text(
+            json.dumps([{"directory": str(self.root), "file": self.source.name}]),
+            encoding="utf-8",
+        )
+
+        result = self.run_lint()
+
+        self.assertIn(
+            f"Skipping source outside this build configuration: {optional.name}",
+            result.stderr,
+        )
+        self.assertNotIn("Falling back", result.stderr)
+        self.assertEqual(
+            self.log.read_text(encoding="utf-8").splitlines()[3:], [self.source.name]
+        )
+
+    def test_unexpected_missing_source_still_falls_back(self) -> None:
+        self.source.write_text("int main() { return 1; }\n", encoding="utf-8")
+        self.commit_source("Change an unrecognized source")
+        (self.root / ".clang-tidy.src").touch()
+        (self.root / "compile_commands.json").write_text("[]", encoding="utf-8")
+
+        result = self.run_lint()
+
+        self.assertIn(self.source.name, result.stderr)
+        self.assertIn("Falling back to full source clang-tidy profile", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]])
