@@ -1,5 +1,5 @@
 name: Restore a prebuilt macOS gRPC prefix
-description: Reuse an exact gRPC dependency build from a trusted CI push
+description: Reuse an exact gRPC dependency build from a trusted CI run
 inputs:
   name:
     description: Artifact name derived from the exact dependency cache key
