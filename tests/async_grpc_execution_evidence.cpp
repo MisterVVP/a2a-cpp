@@ -5,6 +5,7 @@
 #include <charconv>
 #include <chrono>
 #include <cstddef>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <future>
@@ -151,7 +152,7 @@ std::optional<google::protobuf::Struct> Measure(bool asynchronous, std::size_t c
 }
 }  // namespace
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
   std::size_t count = kDefaultRequests;
   auto hold = kBackendHold;
   if (argc > 1) {
@@ -188,4 +189,7 @@ int main(int argc, char** argv) {
   }
   std::cout << json.value() << '\n';
   return EXIT_SUCCESS;
+} catch (...) {
+  std::fputs(kFailed, stderr);
+  return EXIT_FAILURE;
 }
