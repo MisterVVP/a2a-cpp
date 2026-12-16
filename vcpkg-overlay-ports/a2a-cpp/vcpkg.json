@@ -6,7 +6,10 @@
   "license": "Apache-2.0",
   "supports": "!uwp",
   "dependencies": [
-    "curl",
+    {
+      "name": "curl",
+      "version>=": "8.24.0"
+    },
     {
       "name": "grpc",
       "version>=": "1.86.0"

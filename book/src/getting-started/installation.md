@@ -1,10 +1,11 @@
 # Installation and Build
 
-This page describes the SDK `v0.6.0` release candidate. In stable
-`v0.5.2`, simdjson is required only when signing is enabled.
+This page describes SDK `v0.6.0`. In `v0.5.2`, simdjson is required only
+when signing is enabled.
 
-Check out `release/v0.6.0` or the full reviewed candidate commit before following
-the source-build instructions. The candidate does not require a `v0.6.0` tag.
+Check out the published `v0.6.0` tag for a release build. For candidate
+validation before publication, check out `release/v0.6.0` or a reviewed commit
+on that branch.
 
 ## Choose an integration method
 
@@ -201,7 +202,7 @@ mdbook build book
 
 ## Optional async server package
 
-The SDK v0.6.0 candidate keeps synchronous builds as the default. Async unary
+SDK v0.6.0 keeps synchronous builds as the default. Async unary
 clients are in `a2a::client`. Coroutine execution, native async gRPC, and the
 event-driven HTTP/SSE server additionally require Boost 1.92.0+,
 `-DA2A_ENABLE_ASIO=ON`, and linking `a2a::asio`.

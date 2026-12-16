@@ -139,7 +139,7 @@ The repository includes an overlay port at `vcpkg-overlay-ports/a2a-cpp`. A down
 {
   "default-registry": {
     "kind": "builtin",
-    "baseline": "e271ccb216a72003ac16d729c7e6e81ae6691ebe"
+    "baseline": "d1d642fb45e8203675384f5c4863feecca0244d9"
   },
   "overlay-ports": [
     "path/to/a2a-cpp/vcpkg-overlay-ports"
@@ -158,14 +158,16 @@ A complete example is available in `examples/installed_package_consumer/`.
 The overlay builds static SDK libraries. On Windows, select a static-library
 triplet such as `x64-windows-static-md`.
 
-The pinned builtin registry provides gRPC 1.86.0 and Protobuf 7.36.2.
+The pinned builtin registry provides gRPC 1.86.0, Protobuf 7.36.2, and
+libcurl 8.24.0.
 Use the same registry baseline for the SDK and downstream consumers, including
 the host triplet that supplies the code generator. Only `a2a-cpp` requires an
 overlay port.
 
 The overlay fetches SDK sources from pinned commit
-`92dfbf9abcdd2e24c4a5060e253cd739a13b1536`. It can build the candidate before
-the release tag is published. To test changes in your local SDK sources, use
+`f7558df54271624ff87c98b027d2d5ba6db0b8b7` on the release branch. The
+commit pin lets the overlay build before the release tag is published. To test
+changes in your local SDK sources, use
 [CMake installation](cmake.md#install-as-a-cmake-package).
 
 ## Enable optional features

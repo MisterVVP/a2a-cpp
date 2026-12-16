@@ -62,6 +62,49 @@ metadata before drawing conclusions from small differences.
 
 ## v0.6.0 sync and async server measurements
 
+### December 13, 2026 release CI
+
+The in-memory scalability matrix for SDK commit `f7558df` used two CPUs each
+for the client and server. Of the 48 measurements, 42 met the mean-concurrency
+criterion. All 48 recorded zero warmup and measured request errors.
+
+At C2048, gRPC GetTask completed 20.4k ops/s on the synchronous server and
+15.7k ops/s on the coroutine server, with completion p99 of 523 ms and 279 ms.
+For long-lived gRPC subscriptions, peak server threads were 2,057 and 20, server
+CPU time was 13.81 and 2.43 seconds, and first-event p99 was 116.5 and 60.1 ms,
+respectively. [Release CI report](https://github.com/MisterVVP/a2a-cpp/actions/runs/49123692480/artifacts/16681742145)
+
+### December 16, 2026 Ryzen 9 5900X run
+
+The local in-memory matrix used a GCC 13 Release build of `f7558df` with six
+physical cores each for the client and server. All 632 rows recorded zero
+warmup or measured request errors. Thirty-seven of 48 scalability rows met
+the 90% mean-concurrency threshold. The C2048 measurements used a 15-second
+window. All rows below met the comparison criteria for both modes.
+
+| Transport and workload | Offered concurrency | Successful ops/s, sync / async | Completion p99, sync / async |
+|---|---:|---:|---:|
+| gRPC finite stream | 64 | 35,203 / 46,875 | 3.65 / 2.46 ms |
+| HTTP+JSON GetTask, four client coordinators | 2,048 | 77,145 / 85,674 | 37.9 / 36.2 ms |
+| JSON-RPC GetTask | 2,048 | 43,509 / 41,929 | 265 / 60.3 ms |
+| HTTP+JSON finite stream | 2,048 | 56,220 / 48,643 | 124 / 80.1 ms |
+| JSON-RPC finite stream | 2,048 | 60,479 / 47,618 | 146 / 71.7 ms |
+
+Both server modes averaged about 2,042 established gRPC subscriptions at
+C2048. The coroutine server used 31 peak threads and 4.35 CPU seconds. The
+synchronous server used 2,068 peak threads and 10.90 CPU seconds. First-event
+p99 was 5.17 ms with the synchronous server and 0.86 ms with coroutines.
+
+For gRPC GetTask at C2048, async throughput was 23.3k ops/s with two physical
+cores per side and 47.3k with six. Synchronous measurements fell below the
+mean-concurrency threshold at both CPU allocations and in the four-coordinator
+follow-up. The local C2048 gRPC GetTask results therefore leave the sync/async
+throughput comparison unresolved. Each result describes an individual run
+with the benchmark capacity settings on its host.
+[Local run summary](https://github.com/MisterVVP/a2a-cpp/pull/322#issuecomment-7774621543)
+
+### Earlier #351 CI matrix
+
 The following in-memory measurements come from the final #351 CI matrix on a
 single Linux x86-64 runner, using a Release build and two CPUs each for the
 server and client. Each row uses the same client mode on both servers. The C1

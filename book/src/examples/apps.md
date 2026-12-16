@@ -5,9 +5,12 @@ public SDK targets through the [CMake consumer templates](../build/consumers.md)
 
 ## Build and run
 
+Use the published tag for the example below. To validate the candidate before
+publication, set `A2A_CPP_GIT_TAG` to the reviewed candidate commit.
+
 ```bash
 cmake -S examples/fetch_content_consumer -B build-example \
-  -DA2A_EXAMPLE_APP=hello_agent -DA2A_CPP_GIT_TAG=release/v0.6.0
+  -DA2A_EXAMPLE_APP=hello_agent -DA2A_CPP_GIT_TAG=v0.6.0
 cmake --build build-example --parallel
 ./build-example/a2a_example
 ```

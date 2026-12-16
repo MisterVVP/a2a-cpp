@@ -11,7 +11,7 @@ vcpkg_check_features(
 vcpkg_from_git(
     OUT_SOURCE_PATH SOURCE_PATH
     URL "https://github.com/MisterVVP/a2a-cpp.git"
-    REF 92dfbf9abcdd2e24c4a5060e253cd739a13b1536
+    REF f7558df54271624ff87c98b027d2d5ba6db0b8b7
 )
 
 vcpkg_cmake_configure(

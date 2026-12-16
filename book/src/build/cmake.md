@@ -141,9 +141,9 @@ cmake --build build-app --parallel
 
 ## FetchContent consumer
 
-Source integration uses CMake `FetchContent`. This example selects the untagged
-candidate branch. Replace `GIT_TAG` with a full reviewed commit for reproducible
-builds, or a published release tag:
+Source integration uses CMake `FetchContent`. This example selects the published
+tag. To validate a candidate before publication, set `GIT_TAG` to the full
+reviewed commit.
 
 ```cmake
 include(FetchContent)
@@ -155,7 +155,7 @@ set(A2A_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(
   a2a_cpp
   GIT_REPOSITORY https://github.com/MisterVVP/a2a-cpp.git
-  GIT_TAG release/v0.6.0
+  GIT_TAG v0.6.0
 )
 FetchContent_MakeAvailable(a2a_cpp)
 
@@ -211,7 +211,7 @@ rm -rf build-example-hello_agent
 SDK v0.6.0 targets A2A protocol 1.0 (v1.0.1 specification).
 For candidate validation, use your reviewed checkout with
 `FETCHCONTENT_SOURCE_DIR_A2A_CPP`, or pin a full reviewed candidate commit.
-Do not require the `v0.6.0` tag before it is published. See
+See
 [async consumer setup](consumers.md#async-consumers-sdk-v060) for both installation
 paths, Boost setup and the event HTTP example. PostgreSQL store I/O remains
 synchronous even when coroutine execution is enabled.

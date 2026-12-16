@@ -2,15 +2,12 @@
 
 This documentation is intended to stay version-aware without embedding a release number in every page title.
 
-## SDK v0.6.0 release candidate
+## SDK v0.6.0
 
-These notes describe SDK **v0.6.0**, targeting **A2A protocol 1.0
-(v1.0.1 specification)**. These version numbers are independent. The candidate
-is not a published stable release until tagged. The previous stable release is
-v0.5.2. The [conformance statement](compatibility/conformance.md) records the
-upstream revision, binding and store coverage, and the remaining TCK gaps.
-[Issue #330](https://github.com/MisterVVP/a2a-cpp/issues/330) tracks final
-conformance sign-off.
+SDK **v0.6.0** targets **A2A protocol 1.0 (v1.0.1 specification)** and follows
+SDK v0.5.2. The [conformance statement](compatibility/conformance.md) records
+the upstream revision, binding and store coverage, and remaining gaps. See
+[packages and release artifacts](build/packaging.md) for source downloads.
 
 ### Opt-in async execution
 
@@ -38,13 +35,17 @@ standard-library configurations.
 
 ### Measured server trade-offs
 
-The [#351 performance results](performance/reports.md#v060-sync-and-async-server-measurements)
-show a throughput cost for coroutine servers on the sampled C1 workloads.
-At C2048, suspended GetTask over gRPC rose from 14.1k to 21.2k ops/s.
-Both gRPC servers reached 2,048 established subscriptions at peak, with 2,066
-server threads in the synchronous run and 31 in the coroutine run. The report
-records the mixed HTTP throughput results and the benchmark-specific limits
-used to reach that concurrency.
+At 2,048 concurrent gRPC subscriptions, the December 13 release CI measured
+20 peak server threads with the coroutine server and 2,057 with the synchronous
+server. On a Ryzen 9 5900X with six physical cores per side, both modes averaged
+about 2,042 established gRPC subscriptions. First-event p99 fell from 5.17 ms
+to 0.86 ms and peak server threads fell from 2,068 to 31 with coroutines.
+
+At the same offered concurrency on that host, finite HTTP+JSON and JSON-RPC
+streams had lower completion p99 with coroutines and higher throughput with
+the synchronous server. The [performance report](performance/reports.md#v060-sync-and-async-server-measurements)
+gives the workload results, measurement limits, and benchmark-specific
+capacity settings.
 
 ### Migration and breaking changes
 
@@ -69,6 +70,10 @@ protobuf exceptions and input ownership rules. libcurl enables built-in outbound
 HTTP clients. Signing requires OpenSSL 3.0+, and PostgreSQL stores require
 libpq. Rebuild downstream binaries against the v0.6.0 headers and libraries.
 Callers of the synchronous APIs can keep their existing execution model.
+
+The [vcpkg manifests](build/vcpkg.md) use libcurl 8.24.0 or later. This includes
+the upstream fixes for the advisories published on December 9, 2026.
+[curl 8.24.0 changelog](https://curl.se/ch/8.24.0.html)
 
 ## Previous release: `v0.5.2`
 

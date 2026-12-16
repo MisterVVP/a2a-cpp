@@ -24,7 +24,7 @@ Independent SDK C++ tests verify additional binding, version and security behavi
 they do not increase upstream TCK percentages. This snapshot is not a claim of
 full TCK compliance. Review reports for the specific commit you deploy.
 
-## SDK v0.6.0 candidate
+## SDK v0.6.0
 
 The release matrix runs HTTP+JSON, JSON-RPC and gRPC against both the synchronous
 and coroutine SUTs. Each runs with in-memory and PostgreSQL stores. Coroutine
@@ -168,10 +168,14 @@ requirements. Registered requirements without upstream fixtures remain
 The [TCK workflow](https://github.com/MisterVVP/a2a-cpp/actions/workflows/tck.yml)
 prepares the pinned gRPC toolchain in a dependency job. Mandatory conformance
 restores that toolchain and runs with a 30-minute timeout. The workflow uploads
-separate backend reports and logs. The release-branch run at
-`2f9f06f` checked out the TCK commit documented above. Each of the four
-profiles passed 246 compatibility tests with 17 conditional skips.
-[Release-branch TCK artifact](https://github.com/MisterVVP/a2a-cpp/actions/runs/47300973394/artifacts/15824672111)
+separate backend reports and logs. The December 13, 2026 run for SDK commit
+`f7558df54271624ff87c98b027d2d5ba6db0b8b7` used the upstream revision documented
+above. Each of the four profiles recorded 246 passes, 17 skips, and zero test
+failures in the full compatibility suite. The automated requirement scores
+were 84.6% mandatory and 84.9% overall. The December run reproduced the earlier
+release-branch results at that TCK revision.
+[December 13 TCK run](https://github.com/MisterVVP/a2a-cpp/actions/runs/49123692584) ·
+[Earlier release-branch report](https://github.com/MisterVVP/a2a-cpp/actions/runs/47300973394/artifacts/15824672111)
 
 The v0.6.0 release sign-off is
 tracked in [#330](https://github.com/MisterVVP/a2a-cpp/issues/330). For SDK

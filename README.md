@@ -6,8 +6,7 @@
 [![License](https://img.shields.io/github/license/MisterVVP/a2a-cpp)](LICENSE)
 
 **a2a-cpp SDK v0.6.0** is a C++20 SDK for building Agent2Agent (A2A) clients and servers.
-It implements **A2A protocol 1.0 (v1.0.1 specification)**; protocol and SDK
-versions are independent. v0.6.0 is a release candidate until tagged. See the
+It implements **A2A protocol 1.0 (v1.0.1 specification)**. See the
 [conformance scope](https://mistervvp.github.io/a2a-cpp/compatibility/conformance.html)
 for measured coverage and release-gate limitations.
 
@@ -45,10 +44,11 @@ See the platform-specific [installation guide](https://mistervvp.github.io/a2a-c
 
 ## Quick start
 
-On Debian, Ubuntu, or Windows Git Bash:
+On Debian, Ubuntu, or Windows Git Bash, clone the published tag. Use
+`release/v0.6.0` as the branch when validating the candidate before publication.
 
 ```bash
-git clone --branch release/v0.6.0 https://github.com/MisterVVP/a2a-cpp.git
+git clone --branch v0.6.0 https://github.com/MisterVVP/a2a-cpp.git
 cd a2a-cpp
 ./scripts/install_build_deps.sh
 # On Debian or Ubuntu
@@ -72,16 +72,15 @@ set(A2A_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(
   a2a_cpp
   GIT_REPOSITORY https://github.com/MisterVVP/a2a-cpp.git
-  GIT_TAG release/v0.6.0
+  GIT_TAG v0.6.0
 )
 FetchContent_MakeAvailable(a2a_cpp)
 
 target_link_libraries(my_agent PRIVATE a2a::client a2a::server a2a::core)
 ```
 
-The untagged candidate uses `release/v0.6.0`. Pin `GIT_TAG` to a
-[release](https://github.com/MisterVVP/a2a-cpp/releases) or
-reviewed commit for reproducible builds. See the complete
+For candidate validation before publication, pin `GIT_TAG` to a reviewed commit
+on `release/v0.6.0`. See the complete
 [`FetchContent` consumer](examples/fetch_content_consumer/).
 
 ## Use an installed CMake package
