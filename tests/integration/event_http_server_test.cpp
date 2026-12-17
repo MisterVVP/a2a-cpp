@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <boost/asio.hpp>
@@ -672,7 +673,9 @@ void ExpectPairedPipeline(std::string_view request) {
   ASSERT_EQ(sequential.write_sizes.size(), kSequentialPipelineWrites);
   ASSERT_EQ(paired.write_sizes.size(), kPairedPipelineWrites);
   EXPECT_EQ(paired.write_sizes.front(), sequential.write_sizes.front() + sequential.write_sizes[kSecondEventWrite]);
-  const auto bounded = ObservePipelinedWrites(request, {.max_output_bytes = kBoundedBurstOutputBytes});
+  const auto output_limit = *std::ranges::max_element(sequential.write_sizes);
+  ASSERT_GT(paired.write_sizes.front(), output_limit);
+  const auto bounded = ObservePipelinedWrites(request, {.max_output_bytes = output_limit});
   EXPECT_EQ(bounded.bytes, sequential.bytes);
   EXPECT_EQ(bounded.write_sizes, sequential.write_sizes);
 }
