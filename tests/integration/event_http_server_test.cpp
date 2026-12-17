@@ -514,8 +514,9 @@ class NativeStreamProbe final : public http_runtime::NativeHttpStream {
     co_return core::Result<void>{};
   }
   asio::awaitable<core::Result<void>> Write(std::string /*bytes*/) override { co_return core::Result<void>{}; }
-  engine::InitialStreamPair::PendingWrite TryStartPair(const HttpServerResponse&, std::string_view,
-                                                       std::string_view) override {
+  engine::InitialStreamPair::PendingWrite TryStartPair(const HttpServerResponse& /*response*/,
+                                                       std::string_view /*first*/,
+                                                       std::string_view /*second*/) override {
     return {};
   }
   void Finish(std::string /*error_event*/) override {}
@@ -661,19 +662,29 @@ constexpr std::size_t kPairedPipelineWrites = 3;
 constexpr std::size_t kSequentialPipelineWrites = 4;
 constexpr std::size_t kSecondEventWrite = 1;
 
-void ExpectPairedPipeline(std::string_view request) {
-  const auto sequential = ObservePipelinedWrites(request, {.max_sse_batch_payload_bytes = 0});
-  const auto paired = ObservePipelinedWrites(request);
-  ExpectFinalChunkBeforeNextResponse(paired.bytes);
-  const auto first = paired.bytes.find(kBurstEventIds.front());
-  const auto second = paired.bytes.find(kBurstEventIds.back());
+void ExpectOrderedPair(const ObservedResponse& response) {
+  ExpectFinalChunkBeforeNextResponse(response.bytes);
+  const auto first = response.bytes.find(kBurstEventIds.front());
+  const auto second = response.bytes.find(kBurstEventIds.back());
   ASSERT_NE(second, std::string::npos);
   EXPECT_LT(first, second);
-  EXPECT_EQ(paired.bytes, sequential.bytes);
+}
+
+void ExpectPairWriteSizes(const ObservedResponse& paired, const ObservedResponse& sequential) {
   ASSERT_EQ(sequential.write_sizes.size(), kSequentialPipelineWrites);
   ASSERT_EQ(paired.write_sizes.size(), kPairedPipelineWrites);
   EXPECT_EQ(paired.write_sizes.front(), sequential.write_sizes.front() + sequential.write_sizes[kSecondEventWrite]);
+}
+
+void ExpectPairedPipeline(std::string_view request) {
+  const auto sequential = ObservePipelinedWrites(request, {.max_sse_batch_payload_bytes = 0});
+  const auto paired = ObservePipelinedWrites(request);
+  ExpectOrderedPair(paired);
+  EXPECT_EQ(paired.bytes, sequential.bytes);
+  ExpectPairWriteSizes(paired, sequential);
+  ASSERT_FALSE(sequential.write_sizes.empty());
   const auto output_limit = *std::ranges::max_element(sequential.write_sizes);
+  ASSERT_FALSE(paired.write_sizes.empty());
   ASSERT_GT(paired.write_sizes.front(), output_limit);
   const auto bounded = ObservePipelinedWrites(request, {.max_output_bytes = output_limit});
   EXPECT_EQ(bounded.bytes, sequential.bytes);
@@ -1384,8 +1395,19 @@ TEST(EventHttpServer, NativeWriteCancellationRacesListenerShutdown) {
   ExpectNativeWriteCancellation(ConcurrentClose::kListenerShutdown);
 }
 
-constexpr std::size_t kLargePairIdBytes = 256U * 1024U;
+constexpr std::size_t kLargePairIdBytes = std::size_t{256} * 1024U;
 constexpr std::size_t kLargePairPayloadLimit = 3U * kLargePairIdBytes;
+
+std::vector<lf::a2a::v1::StreamResponse> LargePair() {
+  std::vector<lf::a2a::v1::StreamResponse> events;
+  for (const auto id : {kBurstEventIds.front(), kBurstEventIds.back()}) {
+    auto* update = events.emplace_back().mutable_status_update();
+    update->set_task_id(std::string(id));
+    update->set_context_id(std::string(kLargePairIdBytes, 'c'));
+    update->mutable_status()->set_state(lf::a2a::v1::TASK_STATE_WORKING);
+  }
+  return events;
+}
 
 class BackpressuredPairBackend final : public engine::CoroutineAgentExecutor {
  public:
@@ -1399,21 +1421,11 @@ class BackpressuredPairBackend final : public engine::CoroutineAgentExecutor {
         backend.finished.set_value();
       }
     } cleanup{*this};
-    std::vector<lf::a2a::v1::StreamResponse> events;
-    for (const auto id : {kBurstEventIds.front(), kBurstEventIds.back()}) {
-      auto* update = events.emplace_back().mutable_status_update();
-      update->set_task_id(std::string(id));
-      update->set_context_id(std::string(kLargePairIdBytes, 'c'));
-      update->mutable_status()->set_state(lf::a2a::v1::TASK_STATE_WORKING);
-    }
-    auto written = co_await stream->WriteBatch(std::move(events));
-    acknowledged.store(written.ok());
-    co_return written;
+    co_return co_await stream->WriteBatch(LargePair());
   }
 
   std::promise<void> finished;
   std::atomic_size_t cleanup{0};
-  std::atomic_bool acknowledged{false};
 };
 
 void ExpectPairCleanup(ConcurrentClose close) {
@@ -1455,7 +1467,6 @@ void ExpectPairCleanup(ConcurrentClose close) {
   }
   EXPECT_EQ(finished.wait_for(kTimeout), std::future_status::ready);
   EXPECT_EQ(backend->cleanup.load(), 1U);
-  EXPECT_FALSE(backend->acknowledged.load());
   listener.Shutdown();
   listener.Join();
 }

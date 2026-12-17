@@ -156,7 +156,7 @@ class PairSink final : public InitialStreamPair {
                                    const lf::a2a::v1::StreamResponse& second) override {
     ++pairs;
     writes_->events.push_back(first);
-    return writes_->Write(second);
+    return writes_->WriteBatch(std::vector{second});
   }
 
   std::size_t pairs = 0;
