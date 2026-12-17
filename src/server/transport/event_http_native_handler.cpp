@@ -552,7 +552,7 @@ bool IsCompactStatusEvent(const lf::a2a::v1::StreamResponse& event, std::size_t 
          status.context_id().size() <= max_id_bytes && !status.has_metadata() && !status.status().has_message();
 }
 
-class DirectStream final : public engine::AsyncServerStreamSession {
+class DirectStream final : public engine::InitialStreamPair {
  public:
   DirectStream(PreparedDispatch<HttpServerResponse>& plan, NativeHttpCompletion done,
                std::shared_ptr<NativeHttpStream> stream)
@@ -587,6 +587,26 @@ class DirectStream final : public engine::AsyncServerStreamSession {
       frames.append(frame.value());
     }
     return WriteFrame(std::move(frames));
+  }
+
+  PendingWrite TryWriteInitialPair(const lf::a2a::v1::StreamResponse& first,
+                                   const lf::a2a::v1::StreamResponse& second) override {
+    const auto limits = stream_->BatchLimits();
+    if (started_ || !head_.ok() || limits.payload_bytes == 0 || !IsCompactStatusEvent(first, limits.id_bytes) ||
+        !IsCompactStatusEvent(second, limits.id_bytes)) {
+      return {};
+    }
+    auto first_frame = encode_(first);
+    if (!first_frame.ok() || first_frame.value().size() >= limits.payload_bytes) {
+      return {};
+    }
+    auto second_frame = encode_(second);
+    if (!second_frame.ok() || second_frame.value().size() > limits.payload_bytes - first_frame.value().size()) {
+      return {};
+    }
+    auto write = stream_->TryStartPair(head_.value(), first_frame.value(), second_frame.value());
+    started_ = write.has_value();
+    return write;
   }
 
   void Complete(DispatchResult result) {

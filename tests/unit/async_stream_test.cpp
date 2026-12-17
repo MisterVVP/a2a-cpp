@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "../../src/server/engine/initial_stream_pair.h"
 #include "a2a/server/engine/async_dispatcher.h"
 #include "a2a/server/engine/async_runtime.h"
 #include "a2a/server/tasks/in_memory_task_store.h"
@@ -59,9 +60,10 @@ class AsyncStreamTest : public testing::Test {
     loop.run();
   }
   std::shared_ptr<RequestExecution> Send(bool subscribe = false,
-                                         std::optional<RequestExecution::Clock::time_point> deadline = {}) {
+                                         std::optional<RequestExecution::Clock::time_point> deadline = {},
+                                         std::shared_ptr<AsyncServerStreamSession> destination = {}) {
     auto accepted = dispatcher->DispatchStream(
-        StreamRequest(subscribe), {}, sink,
+        StreamRequest(subscribe), {}, destination ? std::move(destination) : sink,
         [this](auto response, auto context) {
           ++deliveries;
           outcome = context.Outcome();
@@ -142,6 +144,65 @@ TEST_F(AsyncStreamTest, DefaultBatchWaitsForEachCustomSinkWrite) {
   ExpectOrderedMessages(sink->events);
   EXPECT_EQ(application->acknowledged, kStreamEvents);
 }
+class PairSink final : public InitialStreamPair {
+ public:
+  explicit PairSink(std::shared_ptr<FakeStreamSink> writes) : writes_(std::move(writes)) {}
+
+  boost::asio::awaitable<core::Result<void>> Write(lf::a2a::v1::StreamResponse event) override {
+    return writes_->Write(std::move(event));
+  }
+
+  PendingWrite TryWriteInitialPair(const lf::a2a::v1::StreamResponse& first,
+                                   const lf::a2a::v1::StreamResponse& second) override {
+    ++pairs;
+    writes_->events.push_back(first);
+    return writes_->Write(second);
+  }
+
+  std::size_t pairs = 0;
+
+ private:
+  std::shared_ptr<FakeStreamSink> writes_;
+};
+
+constexpr std::size_t kReadyPairSize = 2;
+
+TEST_F(AsyncStreamTest, CancellingPendingPairReleasesProducerWithoutAcknowledgingEitherEvent) {
+  application->batch = true;
+  application->event_count = kReadyPairSize;
+  sink->automatic = false;
+  auto pair = std::make_shared<PairSink>(sink);
+  auto source = Send(false, {}, pair);
+  ASSERT_TRUE(Events(kReadyPairSize));
+  EXPECT_EQ(pair->pairs, 1U);
+  EXPECT_EQ(application->acknowledged, 0U);
+  dispatcher->Cancel(source);
+  EXPECT_FALSE(Receive());
+  sink->Acknowledge();
+  loop.restart();
+  loop.poll();
+  EXPECT_EQ(outcome, RequestOutcome::kClientCancelled);
+  EXPECT_EQ(application->acknowledged, 0U);
+  EXPECT_EQ(deliveries, 1U);
+}
+
+TEST_F(AsyncStreamTest, DeadlineBetweenReadyEventsPreventsSecondWrite) {
+  application->batch = true;
+  application->event_count = kReadyPairSize;
+  sink->automatic = false;
+  auto pair = std::make_shared<PairSink>(sink);
+  const auto deadline = RequestExecution::Clock::now() + kCoroutineWait;
+  auto source = Send(false, deadline, pair);
+  ASSERT_NE(source, nullptr);
+  ASSERT_TRUE(Events(1));
+  EXPECT_EQ(pair->pairs, 0U);
+  EXPECT_TRUE(source->ExpireDeadline(deadline));
+  sink->Acknowledge();
+  EXPECT_FALSE(Receive());
+  EXPECT_EQ(outcome, RequestOutcome::kDeadlineExceeded);
+  EXPECT_EQ(sink->events.size(), 1U);
+}
+
 TEST_F(AsyncStreamTest, WriteFailurePropagatesAndStopsProduction) {
   sink->automatic = false;
   ASSERT_NE(Send(), nullptr);
@@ -263,14 +324,18 @@ TEST_F(AsyncStreamTest, MismatchedPayloadSkipsApplication) {
 TEST_F(AsyncStreamTest, RechecksTaskAuthorizationBeforeEachEvent) {
   auto& store = protected_store;
   EnableTaskSecurity();
+  application->batch = true;
+  application->event_count = kReadyPairSize;
   sink->automatic = false;
-  ASSERT_NE(Send(), nullptr);
+  auto pair = std::make_shared<PairSink>(sink);
+  ASSERT_NE(Send(false, {}, pair), nullptr);
   ASSERT_TRUE(Events(1));
   auto task = StreamTask();
   task.clear_context_id();
   ASSERT_TRUE(store.CreateOrUpdate(task).ok());
   sink->Acknowledge();
   EXPECT_FALSE(Receive());
+  EXPECT_EQ(pair->pairs, 0U);
   EXPECT_EQ(sink->events.size(), 1);
   EXPECT_EQ(after->count, 1);
   dispatcher.reset();

@@ -7,7 +7,9 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string_view>
 
+#include "../engine/initial_stream_pair.h"
 #include "a2a/server/event_http_dispatcher.h"
 #include "a2a/server/prepared_dispatch.h"
 
@@ -22,6 +24,8 @@ class NativeHttpStream : public HttpEventStream {
  public:
   [[nodiscard]] virtual NativeHttpBatchLimits BatchLimits() const noexcept { return {}; }
   virtual boost::asio::awaitable<core::Result<void>> Start(HttpServerResponse response, std::string first_event) = 0;
+  virtual engine::InitialStreamPair::PendingWrite TryStartPair(const HttpServerResponse& response,
+                                                               std::string_view first, std::string_view second) = 0;
   virtual void Finish(std::string error_event) = 0;
   virtual void FinishEmpty(HttpServerResponse response) = 0;
   virtual void Abort() = 0;

@@ -274,8 +274,9 @@ constexpr std::string_view kNativeStreamFailure = "native stream producer failed
 constexpr std::string_view kSseError = "event: error\n";
 
 constexpr std::string_view kPostPrefix = "POST ";
-constexpr std::string_view kPostHeaders =
-    " HTTP/1.1\r\nA2A-Version: 1.0\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ";
+constexpr std::string_view kPostHeaders = " HTTP/1.1\r\nA2A-Version: 1.0\r\nContent-Type: application/json\r\n";
+constexpr std::string_view kCloseHeader = "Connection: close\r\n";
+constexpr std::string_view kLengthHeader = "Content-Length: ";
 
 class NativeBackend final : public engine::CoroutineAgentExecutor {
  public:
@@ -325,8 +326,18 @@ class NativeBackend final : public engine::CoroutineAgentExecutor {
     co_return response;
   }
   asio::awaitable<core::Result<void>> SendStreamingMessage(
-      lf::a2a::v1::SendMessageRequest /*request*/, engine::RequestExecutionContext /*context*/,
+      lf::a2a::v1::SendMessageRequest request, engine::RequestExecutionContext /*context*/,
       std::shared_ptr<engine::AsyncServerStreamSession> stream) override {
+    if (request.has_message()) {
+      std::vector<lf::a2a::v1::StreamResponse> pair;
+      for (const auto id : {kBurstEventIds.front(), kBurstEventIds.back()}) {
+        auto* update = pair.emplace_back().mutable_status_update();
+        update->set_task_id(std::string(kNativeId));
+        update->set_context_id(std::string(id));
+        update->mutable_status()->set_state(lf::a2a::v1::TASK_STATE_WORKING);
+      }
+      co_return co_await stream->WriteBatch(std::move(pair));
+    }
     lf::a2a::v1::StreamResponse event;
     event.mutable_task()->set_id(std::string(kNativeId));
     co_return co_await stream->Write(std::move(event));
@@ -363,10 +374,14 @@ class NativeBackend final : public engine::CoroutineAgentExecutor {
   test::CoroutineReply<void> idle_;
 };
 
-std::string Post(std::string_view path, std::string_view body) {
+std::string Post(std::string_view path, std::string_view body, bool close = true) {
   std::string bytes(kPostPrefix);
   bytes.append(path);
   bytes.append(kPostHeaders);
+  if (close) {
+    bytes.append(kCloseHeader);
+  }
+  bytes.append(kLengthHeader);
   bytes.append(std::to_string(body.size()));
   bytes.append(core::http::kHeaderDelimiter);
   bytes.append(body);
@@ -498,6 +513,10 @@ class NativeStreamProbe final : public http_runtime::NativeHttpStream {
     co_return core::Result<void>{};
   }
   asio::awaitable<core::Result<void>> Write(std::string /*bytes*/) override { co_return core::Result<void>{}; }
+  engine::InitialStreamPair::PendingWrite TryStartPair(const HttpServerResponse&, std::string_view,
+                                                       std::string_view) override {
+    return {};
+  }
   void Finish(std::string /*error_event*/) override {}
   void FinishEmpty(HttpServerResponse /*response*/) override {}
   void Abort() override {}
@@ -594,7 +613,7 @@ TEST(EventHttpServer, NativeDiscoveryCompletesWithoutDispatchAdmission) {
   runtime.Join();
 }
 
-std::string PipelineNativeSubscription(std::string_view subscription, EventHttpServerOptions options = {}) {
+std::string PipelineNativeRequest(std::string_view request, EventHttpServerOptions options = {}) {
   engine::AsyncRuntime runtime(std::make_shared<NativeBackend>());
   options.max_pending_requests = 1;
   options.idle_timeout = kTimeout;
@@ -605,7 +624,7 @@ std::string PipelineNativeSubscription(std::string_view subscription, EventHttpS
   }
   asio::io_context io;
   auto peer = Connect(io, server);
-  const auto requests = std::string(subscription).append(kRestTask);
+  const auto requests = std::string(request).append(kRestTask);
   asio::write(peer, asio::buffer(requests));
   return ReadToEnd(peer);
 }
@@ -619,15 +638,29 @@ void ExpectFinalChunkBeforeNextResponse(const std::string& response) {
   EXPECT_EQ(next.find(kFinalChunk), std::string::npos) << response;
 }
 
+TEST(EventHttpServer, ReadyFinitePairPreservesBothChunksAndPipelinedResponse) {
+  for (const auto& request : {Post(kRestStreamPath, kRestStreamBody, false), Post(kRpcPath, kRpcStreamBody, false)}) {
+    const auto sequential = PipelineNativeRequest(request, {.max_sse_batch_payload_bytes = 0});
+    const auto paired = PipelineNativeRequest(request);
+    ExpectFinalChunkBeforeNextResponse(paired);
+    const auto first = paired.find(kBurstEventIds.front());
+    const auto second = paired.find(kBurstEventIds.back());
+    ASSERT_NE(second, std::string::npos);
+    EXPECT_LT(first, second);
+    EXPECT_EQ(paired, sequential);
+    EXPECT_EQ(PipelineNativeRequest(request, {.max_output_bytes = kBoundedBurstOutputBytes}), sequential);
+  }
+}
+
 TEST(EventHttpServer, NativeEmptyStreamTerminatesOnceBeforePipelinedResponse) {
-  const auto response = PipelineNativeSubscription(kEmptySubscription);
+  const auto response = PipelineNativeRequest(kEmptySubscription);
   ExpectFinalChunkBeforeNextResponse(response);
   EXPECT_EQ(response.find(kFinalChunk),
             response.find(core::http::kHeaderDelimiter) + core::http::kHeaderDelimiter.size());
 }
 
 TEST(EventHttpServer, NativeStreamErrorTerminatesOnceBeforePipelinedResponse) {
-  const auto response = PipelineNativeSubscription(kFailingSubscription);
+  const auto response = PipelineNativeRequest(kFailingSubscription);
   ExpectFinalChunkBeforeNextResponse(response);
   const auto error = response.find(kSseError);
   ASSERT_NE(error, std::string::npos) << response;
@@ -635,7 +668,7 @@ TEST(EventHttpServer, NativeStreamErrorTerminatesOnceBeforePipelinedResponse) {
 }
 
 TEST(EventHttpServer, NativeBatchSendsFirstEventBeforeCoalescedEventsAndPipelinedResponse) {
-  const auto response = PipelineNativeSubscription(kBurstSubscription);
+  const auto response = PipelineNativeRequest(kBurstSubscription);
   ExpectFinalChunkBeforeNextResponse(response);
   const auto headers_end = response.find(core::http::kHeaderDelimiter);
   ASSERT_NE(headers_end, std::string::npos);
@@ -671,16 +704,16 @@ void ExpectSeparateBurstTailChunks(const std::string& response) {
 
 TEST(EventHttpServer, NativeBatchFallsBackToSingleEventsWithinTheOutputBound) {
   ExpectSeparateBurstTailChunks(
-      PipelineNativeSubscription(kBurstSubscription, {.max_output_bytes = kBoundedBurstOutputBytes}));
+      PipelineNativeRequest(kBurstSubscription, {.max_output_bytes = kBoundedBurstOutputBytes}));
 }
 
 TEST(EventHttpServer, NativeSseBatchPayloadLimitCanDisableCoalescing) {
-  ExpectSeparateBurstTailChunks(PipelineNativeSubscription(kBurstSubscription, {.max_sse_batch_payload_bytes = 0}));
+  ExpectSeparateBurstTailChunks(PipelineNativeRequest(kBurstSubscription, {.max_sse_batch_payload_bytes = 0}));
 }
 
 TEST(EventHttpServer, NativeSseBatchIdLimitAppliesToContextIds) {
   ExpectSeparateBurstTailChunks(
-      PipelineNativeSubscription(kBurstSubscription, {.max_sse_batch_id_bytes = kBurstContextBytes - 1U}));
+      PipelineNativeRequest(kBurstSubscription, {.max_sse_batch_id_bytes = kBurstContextBytes - 1U}));
 }
 
 struct DrainProbe final {

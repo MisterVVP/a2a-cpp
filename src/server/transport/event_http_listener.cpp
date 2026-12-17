@@ -177,6 +177,8 @@ class NativeConnectionStream final : public http_runtime::NativeHttpStream {
   asio::awaitable<core::Result<void>> Start(HttpServerResponse response, std::string first_event) override;
   asio::awaitable<core::Result<void>> Write(std::string bytes) override;
   [[nodiscard]] http_runtime::NativeHttpBatchLimits BatchLimits() const noexcept override;
+  engine::InitialStreamPair::PendingWrite TryStartPair(const HttpServerResponse& response, std::string_view first,
+                                                       std::string_view second) override;
   void Finish(std::string error_event) override;
   void FinishEmpty(HttpServerResponse response) override;
   void Abort() override;
@@ -748,6 +750,23 @@ asio::awaitable<core::Result<void>> NativeConnectionStream::Start(HttpServerResp
   }
 
   co_return written;
+}
+
+engine::InitialStreamPair::PendingWrite NativeConnectionStream::TryStartPair(const HttpServerResponse& response,
+                                                                             std::string_view first,
+                                                                             std::string_view second) {
+  auto head = connection_->EncodeResponse(response, reusable_, true);
+  const auto limit = connection_->max_output_bytes_;
+  for (const auto payload : {first, second}) {
+    const auto chunk = Chunk(payload);
+    if (head.bytes.size() > limit || chunk.size() > limit - head.bytes.size()) {
+      return {};
+    }
+    head.bytes.append(chunk);
+  }
+  close_ = head.close;
+  headers_queued_ = true;
+  return connection_->Send(std::move(head.bytes), gate_, true);
 }
 
 asio::awaitable<core::Result<void>> NativeConnectionStream::Write(std::string bytes) {
