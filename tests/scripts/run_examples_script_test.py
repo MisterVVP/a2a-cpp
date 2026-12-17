@@ -165,6 +165,9 @@ class RunExamplesScriptTest(unittest.TestCase):
                 self.assertEqual(result.returncode == 0, supported, result.stderr)
                 if supported:
                     self.assertIn("libsimdjson-dev", result.stdout)
+                    self.assertIn("InstallGrpc.cmake", result.stdout)
+                    self.assertIn("CMAKE_PREFIX_PATH=", result.stdout)
+                    self.assertNotIn("libgrpc++-dev", result.stdout)
                 else:
                     self.assertIn("simdjson >= 3.0", result.stderr)
                     self.assertNotIn("apt-get", result.stdout)

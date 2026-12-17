@@ -4,14 +4,47 @@ on:
   push:
     branches: [main]
 jobs:
+  prepare-linux-dependencies:
+    uses: ./.github/workflows/prepare-linux-dependencies.yml
   host-smoke:
+    needs: prepare-linux-dependencies
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
+    env:
+      CMAKE_GENERATOR: Ninja
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
     steps:
       - uses: actions/checkout@v5
-      - run: ./scripts/install_build_deps.sh
+      - uses: ./.github/actions/install-linux-build-deps
+        with:
+          require-cache: 'true'
       - run: ./scripts/run_tutorials.sh
   docker-smoke:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
-      - run: ./scripts/run_tutorial_docker_smoke.sh
+      - name: Set up Docker Buildx
+        id: buildx
+        uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: default-load=true
+      - name: Prepare the tutorial image build plan
+        env:
+          TUTORIAL_CACHE: type=gha,scope=tutorial-alpine-deps-${{ runner.arch }}
+        run: |
+          docker compose -f examples/tutorials/compose.yaml build --print |
+            jq --arg cache "$TUTORIAL_CACHE" '
+              .target |= map_values(. + {"cache-from": [$cache], output: ["type=docker"]})
+              | .target["sdk-cache"] = (.target["application-smoke"] | del(.tags) + {
+                  target: "sdk", output: ["type=cacheonly"],
+                  "cache-to": [$cache + ",mode=max,ignore-error=true"]
+                })
+              | .group.default.targets += ["sdk-cache"]
+            ' > "$RUNNER_TEMP/tutorials-bake.json"
+      - name: Build tutorial images with the Alpine SDK cache
+        uses: docker/bake-action@v7
+        with:
+          builder: ${{ steps.buildx.outputs.name }}
+          source: .
+          files: ${{ runner.temp }}/tutorials-bake.json
+      - run: ./scripts/run_tutorial_docker_smoke.sh --use-built-images

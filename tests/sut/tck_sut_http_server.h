@@ -4,6 +4,7 @@
 #pragma once
 
 #include <csignal>
+#include <cstddef>
 #include <memory>
 #include <string_view>
 
@@ -15,9 +16,15 @@ namespace a2a::tests::sut {
 
 class SutRuntimeObserver;
 
+struct SutHttpLimits final {
+  std::size_t connections = 0;
+  std::size_t requests = 0;
+};
+
 class TckHttpServer final {
  public:
-  TckHttpServer(std::string_view host, int port, const server::TransportMux& mux, SutRuntimeObserver* observer);
+  TckHttpServer(std::string_view host, int port, const server::TransportMux& mux, SutRuntimeObserver* observer,
+                SutHttpLimits limits = {});
   ~TckHttpServer();
 
   TckHttpServer(const TckHttpServer&) = delete;

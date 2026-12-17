@@ -36,6 +36,18 @@ std::string ReadFixture(const std::string& relative_path) {
   return contents;
 }
 
+TEST(CoreProtoJsonGoldenTest, DetectsDuplicateMembersAcrossEnvelopeSizes) {
+  constexpr auto kCompactObject = R"({"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7,"h":8})";
+  constexpr auto kWideObject = R"({"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7,"h":8,"i":9})";
+  constexpr auto kCompactDuplicate = R"({"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7,"\u0061":8})";
+  constexpr auto kWideDuplicate = R"({"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7,"h":8,"\u0061":9})";
+  a2a::core::internal::JsonDocument document;
+  EXPECT_TRUE(document.ParseObject(kCompactObject).ok());
+  EXPECT_TRUE(document.ParseObject(kWideObject).ok());
+  EXPECT_FALSE(document.ParseObject(kCompactDuplicate).ok());
+  EXPECT_FALSE(document.ParseObject(kWideDuplicate).ok());
+}
+
 TEST(CoreProtoJsonGoldenTest, TaskMatchesGoldenFixture) {
   const std::string expected = ReadFixture("tests/fixtures/protojson/task_golden.json");
   lf::a2a::v1::Task task;

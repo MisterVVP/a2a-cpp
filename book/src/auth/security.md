@@ -116,9 +116,9 @@ Enable `A2A_ENABLE_SIGNING=ON` and link `a2a::signing` for OpenSSL 3.0+
 Ed25519. OpenSSL is optional; [simdjson](https://github.com/simdjson/simdjson)
 3.0+ (Apache-2.0/MIT) is a core SDK dependency, including signing-disabled builds. With vcpkg select
 `VCPKG_MANIFEST_FEATURES=signing`; installed packages expose
-`A2A_CPP_HAS_AGENT_CARD_SIGNING` and the enabled target. A pinned vcpkg registry
-selects maintained OpenSSL and CMake helpers, with simdjson pinned to 3.12.3;
-other packages retain the existing baseline. Canonicalization is
+`A2A_CPP_HAS_AGENT_CARD_SIGNING` and the enabled target. SDK source builds and
+the overlay example use the same vcpkg registry baseline, with simdjson pinned
+to 3.12.3. Canonicalization is
 private to signing. SDK parsing also uses simdjson; see the
 [JSON parsing inventory](../compatibility/json-parsing.md).
 

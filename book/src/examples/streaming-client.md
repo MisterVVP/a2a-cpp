@@ -7,7 +7,7 @@
 The SDK always requires gRPC and Protobuf. This example also requires libcurl for the default HTTP+JSON and JSON-RPC streaming transports.
 
 - Debian/Ubuntu: run `./scripts/install_build_deps.sh`.
-- macOS: run `brew install cmake ninja protobuf grpc re2 abseil curl simdjson`.
+- macOS: run `brew install cmake ninja grpc curl simdjson`.
 - Windows: use Visual Studio 2022 with the Desktop development with C++ workload and Git for Windows. Run `./scripts/install_build_deps.sh` from Git Bash.
 
 ## Build the client and example server
@@ -24,6 +24,7 @@ Windows Git Bash:
 
 ```bash
 ./scripts/install_build_deps.sh
+export CMAKE_PREFIX_PATH="$HOME/.local/a2a-deps/grpc${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
 rm -rf build-example-streaming_server build-example-streaming_client
 ./scripts/run_examples.sh build-example streaming_server streaming_client
 ```

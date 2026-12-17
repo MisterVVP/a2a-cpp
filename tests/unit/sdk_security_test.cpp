@@ -116,7 +116,7 @@ class PrincipalMutator final : public ServerInterceptor {
 
 class Policy final : public SecurityPolicy {
  public:
-  a2a::core::Result<std::string> Authenticate(const RequestContext& context) const override {
+  [[nodiscard]] a2a::core::Result<std::string> Authenticate(const RequestContext& context) const override {
     ++authentications;
     const auto token = context.auth_metadata.find(std::string(kBearerKey));
     if (token == context.auth_metadata.end() || token->second != kAliceToken) {
@@ -124,15 +124,16 @@ class Policy final : public SecurityPolicy {
     }
     return std::string(kAlice);
   }
-  bool AuthorizeOperation(const DispatchRequest& /*request*/, const RequestContext& /*context*/) const override {
+  [[nodiscard]] bool AuthorizeOperation(const DispatchRequest& /*request*/,
+                                        const RequestContext& /*context*/) const override {
     return operations_allowed;
   }
-  bool CanAccessTask(const lf::a2a::v1::Task& task, const RequestContext& context) const override {
+  [[nodiscard]] bool CanAccessTask(const lf::a2a::v1::Task& task, const RequestContext& context) const override {
     ++access_checks;
     return resources_allowed && task.context_id() == context.principal && (!require_history || !task.history().empty());
   }
-  std::optional<ListTasksRequest> ScopeTaskList(const ListTasksRequest& query,
-                                                const RequestContext& context) const override {
+  [[nodiscard]] std::optional<ListTasksRequest> ScopeTaskList(const ListTasksRequest& query,
+                                                              const RequestContext& context) const override {
     if (!scope_lists) {
       return query;
     }

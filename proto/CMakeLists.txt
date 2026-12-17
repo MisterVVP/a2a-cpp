@@ -16,9 +16,8 @@ set(A2A_PROTO_INCLUDE_ARGS
   "--proto_path=${A2A_GOOGLEAPIS_PROTO_ROOT}"
 )
 
-foreach(PROTOBUF_INCLUDE_DIR IN LISTS Protobuf_INCLUDE_DIRS)
-  list(APPEND A2A_PROTO_INCLUDE_ARGS "--proto_path=${PROTOBUF_INCLUDE_DIR}")
-endforeach()
+list(APPEND A2A_PROTO_INCLUDE_ARGS
+  "--proto_path=$<JOIN:$<REMOVE_DUPLICATES:$<TARGET_PROPERTY:protobuf::libprotobuf,INTERFACE_INCLUDE_DIRECTORIES>>,$<SEMICOLON>--proto_path=>")
 
 set(A2A_PROTO_SRCS
   "${A2A_GENERATED_DIR}/a2a/v1/a2a.pb.cc"
@@ -53,6 +52,7 @@ add_custom_command(
     ${A2A_GOOGLE_API_PROTO_FILES}
     protobuf::protoc
   COMMENT "Generating protobuf C++ sources"
+  COMMAND_EXPAND_LISTS
   VERBATIM
 )
 
@@ -65,12 +65,18 @@ add_custom_command(
     --grpc_out=${A2A_GENERATED_DIR}
     --plugin=protoc-gen-grpc=$<TARGET_FILE:gRPC::grpc_cpp_plugin>
     ${A2A_PROTO_FILE}
+  COMMAND ${CMAKE_COMMAND}
+    "-DA2A_GRPC_SOURCE=${A2A_GRPC_SRCS}"
+    "-DA2A_GRPC_HEADER=${A2A_GRPC_HDRS}"
+    -P "${PROJECT_SOURCE_DIR}/cmake/NormalizeGrpcWindowsMacros.cmake"
   DEPENDS
     ${A2A_PROTO_FILE}
+    "${PROJECT_SOURCE_DIR}/cmake/NormalizeGrpcWindowsMacros.cmake"
     protobuf::protoc
     gRPC::grpc_cpp_plugin
     ${A2A_PROTO_SRCS}
   COMMENT "Generating gRPC C++ sources from ${A2A_PROTO_FILE}"
+  COMMAND_EXPAND_LISTS
   VERBATIM
 )
 

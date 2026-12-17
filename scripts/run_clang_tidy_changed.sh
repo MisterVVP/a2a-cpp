@@ -13,6 +13,9 @@ Usage: scripts/run_clang_tidy_changed.sh [BASE_REF] [BUILD_DIR]
 Runs the fast clang-tidy profile only on changed C++ source files that are
 present in the compile database. Falls back to the full source profile when a
 safe changed-file-only run cannot be determined.
+
+CLANG_TIDY_OPTIONAL_SOURCES lists exact source paths, one per line, that may be
+absent from this build configuration. CLANG_TIDY_JOBS enables parallel linting.
 USAGE
 }
 
@@ -26,16 +29,6 @@ fallback_to_full_source_lint() {
 if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
   usage
   exit 0
-fi
-
-if ! command -v clang-tidy >/dev/null 2>&1; then
-  echo "clang-tidy is required but not installed." >&2
-  exit 1
-fi
-
-if [[ ! -f "${BUILD_DIR}/compile_commands.json" ]]; then
-  fallback_to_full_source_lint "Missing ${BUILD_DIR}/compile_commands.json; changed-file analysis requires the compile database."
-  exit $?
 fi
 
 if ! git rev-parse --verify --quiet "${BASE_REF}^{commit}" >/dev/null; then
@@ -54,7 +47,17 @@ mapfile -t changed_cpp_files < <(
 )
 
 if [[ ${#changed_cpp_files[@]} -eq 0 ]]; then
-  fallback_to_full_source_lint "No changed C++ files found relative to '${BASE_REF}'."
+  echo "[run_clang_tidy_changed] No changed C++ files found relative to '${BASE_REF}'."
+  exit 0
+fi
+
+if ! command -v clang-tidy >/dev/null 2>&1; then
+  echo "clang-tidy is required but not installed." >&2
+  exit 1
+fi
+
+if [[ ! -f "${BUILD_DIR}/compile_commands.json" ]]; then
+  fallback_to_full_source_lint "Missing ${BUILD_DIR}/compile_commands.json; changed-file analysis requires the compile database."
   exit $?
 fi
 
@@ -107,59 +110,58 @@ if [[ ${#lintable_changed_cpp_files[@]} -eq 0 ]]; then
   exit $?
 fi
 
-mapfile -t compile_db_files < <(
-  python3 - "${BUILD_DIR}/compile_commands.json" "${lintable_changed_cpp_files[@]}" <<'PYTHON'
-import json
-import os
-import sys
-
-compile_commands_path = sys.argv[1]
-candidates = sys.argv[2:]
-with open(compile_commands_path, encoding="utf-8") as compile_commands_file:
-    compile_commands = json.load(compile_commands_file)
-
-compiled_files = {os.path.realpath(entry["file"]) for entry in compile_commands}
-for candidate in candidates:
-    if os.path.realpath(candidate) in compiled_files:
-        print(candidate)
-PYTHON
-)
-
-mapfile -t changed_source_files < <(
+mapfile -t skipped_headers < <(
   for file_path in "${lintable_changed_cpp_files[@]}"; do
-    if ! is_header_file "${file_path}"; then
+    if is_header_file "${file_path}"; then
       printf '%s\n' "${file_path}"
     fi
   done
 )
 
-if [[ ${#changed_source_files[@]} -eq 0 ]]; then
+if [[ ${#skipped_headers[@]} -eq ${#lintable_changed_cpp_files[@]} ]]; then
   fallback_to_full_source_lint "Only headers changed; falling back because headers usually do not have direct compile database entries."
   exit $?
 fi
 
-if [[ ${#compile_db_files[@]} -eq 0 ]]; then
-  fallback_to_full_source_lint "No changed C++ source files are present in ${BUILD_DIR}/compile_commands.json."
-  exit $?
-fi
-
-mapfile -t missing_compile_db_files < <(
-  python3 - "${BUILD_DIR}/compile_commands.json" "${changed_source_files[@]}" <<'PYTHON'
+if ! classified_files=$(
+  python3 - "${BUILD_DIR}/compile_commands.json" "${lintable_changed_cpp_files[@]}" <<'PYTHON'
 import json
 import os
 import sys
 
-compile_commands_path = sys.argv[1]
-candidates = sys.argv[2:]
-with open(compile_commands_path, encoding="utf-8") as compile_commands_file:
+with open(sys.argv[1], encoding="utf-8") as compile_commands_file:
     compile_commands = json.load(compile_commands_file)
 
-compiled_files = {os.path.realpath(entry["file"]) for entry in compile_commands}
-for candidate in candidates:
-    if os.path.realpath(candidate) not in compiled_files:
-        print(candidate)
+compiled_files = {
+    os.path.realpath(os.path.join(entry.get("directory", ""), entry["file"]))
+    for entry in compile_commands
+}
+optional_sources = set(os.environ.get("CLANG_TIDY_OPTIONAL_SOURCES", "").splitlines())
+for candidate in sys.argv[2:]:
+    if os.path.realpath(candidate) in compiled_files:
+        print(f"compiled\t{candidate}")
+    elif not candidate.endswith((".h", ".hpp")):
+        if candidate in optional_sources:
+            print(f"optional\t{candidate}")
+        else:
+            print(f"missing\t{candidate}")
 PYTHON
-)
+); then
+  echo "[run_clang_tidy_changed] Could not read ${BUILD_DIR}/compile_commands.json." >&2
+  exit 1
+fi
+
+compile_db_files=()
+missing_compile_db_files=()
+while IFS=$'\t' read -r status file_path; do
+  case "${status}" in
+    compiled) compile_db_files+=("${file_path}");;
+    missing) missing_compile_db_files+=("${file_path}");;
+    optional)
+      echo "[run_clang_tidy_changed] Skipping source outside this build configuration: ${file_path}" >&2
+      ;;
+  esac
+done <<< "${classified_files}"
 
 if [[ ${#missing_compile_db_files[@]} -gt 0 ]]; then
   echo "[run_clang_tidy_changed] Changed source files missing from compile database:" >&2
@@ -186,7 +188,12 @@ run_changed_profile() {
   echo "::group::clang-tidy changed ${profile_name}"
   echo "[run_clang_tidy_changed] Running changed-file ${profile_name} profile with ${config_file} on ${#target_files[@]} file(s):"
   printf '  %s\n' "${target_files[@]}"
-  clang-tidy -p "${BUILD_DIR}" --config-file="${config_file}" "${target_files[@]}"
+  if [[ "${CLANG_TIDY_JOBS:-1}" == 1 ]]; then
+    clang-tidy -p "${BUILD_DIR}" --config-file="${config_file}" "${target_files[@]}"
+  else
+    printf '%s\0' "${target_files[@]}" |
+      xargs -0 -n 1 -P "${CLANG_TIDY_JOBS}" clang-tidy -p "${BUILD_DIR}" --config-file="${config_file}"
+  fi
   if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     printf '%s\n' "- clang-tidy changed ${profile_name}: ${#target_files[@]} file(s), ${config_file}" >>"${GITHUB_STEP_SUMMARY}"
   fi
@@ -206,15 +213,11 @@ for file_path in "${compile_db_files[@]}"; do
   esac
 done
 
-mapfile -t skipped_headers < <(
-  for file_path in "${lintable_changed_cpp_files[@]}"; do
-    if is_header_file "${file_path}"; then
-      printf '%s\n' "${file_path}"
-    fi
-  done
-)
-
 if [[ ${#skipped_headers[@]} -gt 0 ]]; then
+  if [[ ${#compile_db_files[@]} -eq 0 ]]; then
+    fallback_to_full_source_lint "Header changes have no changed compiled sources to check."
+    exit $?
+  fi
   echo "[run_clang_tidy_changed] Header changes detected; clang-tidy will check changed compiled sources directly and their included headers indirectly:" >&2
   printf '  %s\n' "${skipped_headers[@]}" >&2
 fi

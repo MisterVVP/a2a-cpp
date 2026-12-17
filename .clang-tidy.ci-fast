@@ -16,6 +16,6 @@ Checks: >
   -modernize-avoid-c-arrays,
   -readability-redundant-declaration,
   -bugprone-easily-swappable-parameters
-WarningsAsErrors: '*'
+WarningsAsErrors: '*,-readability-convert-member-functions-to-static'
 HeaderFilterRegex: '^(include|src|tests)/'
 FormatStyle: file

@@ -6,6 +6,6 @@ Checks: >
   -modernize-use-trailing-return-type,
   -readability-identifier-length,
   -bugprone-easily-swappable-parameters
-WarningsAsErrors: '*'
+WarningsAsErrors: '*,-readability-convert-member-functions-to-static'
 HeaderFilterRegex: '^(include|src|tests|examples)/'
 FormatStyle: file

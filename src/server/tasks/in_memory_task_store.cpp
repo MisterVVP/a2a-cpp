@@ -23,7 +23,7 @@ namespace a2a::server {
 namespace {
 
 constexpr std::uint64_t kInitialTaskRevision = 1;
-constexpr char kUpdateTimeExhaustedMessage[] = "Task storage update timestamp cannot advance";
+constexpr const char* kUpdateTimeExhaustedMessage = "Task storage update timestamp cannot advance";
 
 class TaskAppendRollback final : private core::NonCopyableOrMovable {
  public:

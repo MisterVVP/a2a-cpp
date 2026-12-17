@@ -1,7 +1,13 @@
 {
   "name": "a2a-cpp-installed-package-consumer",
-  "version-string": "0.5.2",
+  "version-string": "0.6.0",
   "dependencies": [
     "a2a-cpp"
+  ],
+  "overrides": [
+    {
+      "name": "simdjson",
+      "version": "3.12.3"
+    }
   ]
 }

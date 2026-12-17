@@ -16,7 +16,9 @@
 
 namespace {
 
-constexpr char kBinaryBoundaryTaskId[] = "task-z\0boundary";
+using namespace std::string_view_literals;
+
+constexpr std::string_view kBinaryBoundaryTaskId = "task-z\0boundary"sv;
 constexpr std::string_view kFollowingTaskId = "task-a";
 constexpr std::int64_t kCursorTestTime = 100;
 
@@ -34,11 +36,10 @@ void ExpectSingleListedTask(const a2a::server::ListTasksResponse& page, std::str
 
 void StartBinaryCursor(a2a::server::InMemoryTaskStore* store, a2a::server::ListTasksRequest* query) {
   ASSERT_TRUE(store->CreateOrUpdate(MakeTask(std::string(kFollowingTaskId))).ok());
-  ASSERT_TRUE(
-      store->CreateOrUpdate(MakeTask(std::string(kBinaryBoundaryTaskId, sizeof(kBinaryBoundaryTaskId) - 1U))).ok());
+  ASSERT_TRUE(store->CreateOrUpdate(MakeTask(std::string(kBinaryBoundaryTaskId))).ok());
   const auto first = store->List(*query);
   ASSERT_TRUE(first.ok());
-  ExpectSingleListedTask(first.value(), std::string_view(kBinaryBoundaryTaskId, sizeof(kBinaryBoundaryTaskId) - 1U));
+  ExpectSingleListedTask(first.value(), kBinaryBoundaryTaskId);
   ASSERT_FALSE(first.value().next_page_token.empty());
   query->page_token = first.value().next_page_token;
 }

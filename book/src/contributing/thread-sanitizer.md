@@ -7,8 +7,18 @@ only the selected test executables, and runs tests carrying the `tsan` CTest lab
 Run the same profile as CI from the repository root:
 
 ```bash
+CC=clang CXX=clang++ cmake \
+  -DA2A_GRPC_TSAN=ON \
+  -DA2A_GRPC_INSTALL_PREFIX="$HOME/.local/a2a-deps/grpc-tsan" \
+  -P cmake/InstallGrpc.cmake
+CMAKE_PREFIX_PATH="$HOME/.local/a2a-deps/grpc-tsan${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}" \
 ./scripts/run_thread_sanitizer.sh
 ```
+
+Build the SDK and its gRPC and Protobuf dependencies with the same sanitizer
+configuration. Protobuf's generated C++ classes include extra fields in
+ThreadSanitizer builds, so mixing instrumented and ordinary libraries can
+produce misleading sanitizer reports and incompatible object layouts.
 
 Set `A2A_TSAN_BUILD_DIR` to use a build directory other than `build-tsan`.
 Set `A2A_TSAN_CXX_COMPILER` to select a particular Clang executable.

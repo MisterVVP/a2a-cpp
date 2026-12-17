@@ -14,6 +14,7 @@ Windows Git Bash:
 
 ```bash
 ./scripts/install_build_deps.sh
+export CMAKE_PREFIX_PATH="$HOME/.local/a2a-deps/grpc${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
 rm -rf build-example-streaming_server
 ./scripts/run_examples.sh build-example streaming_server
 ```

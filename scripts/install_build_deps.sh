@@ -54,11 +54,9 @@ install_debian_dependencies() {
     netcat-openbsd
     ca-certificates
     git
-    protobuf-compiler
-    libprotobuf-dev
     libsimdjson-dev
-    protobuf-compiler-grpc
-    libgrpc++-dev
+    libssl-dev
+    zlib1g-dev
     libcurl4-openssl-dev
     libpq-dev
     postgresql-client
@@ -75,6 +73,13 @@ install_debian_dependencies() {
   echo "Installing dependencies for ${PRETTY_NAME:-Linux}..."
   run_cmd "${sudo_command[@]}" apt-get update
   run_cmd "${sudo_command[@]}" apt-get install -y "${packages[@]}"
+
+  local grpc_prefix="${A2A_GRPC_INSTALL_PREFIX:-${HOME}/.local/a2a-deps/grpc}"
+  run_cmd cmake "-DA2A_GRPC_INSTALL_PREFIX=${grpc_prefix}" \
+    "-DA2A_GRPC_BUILD_JOBS=${A2A_GRPC_BUILD_JOBS:-2}" \
+    "-DA2A_GRPC_TSAN=${A2A_GRPC_TSAN:-OFF}" \
+    -P "${REPOSITORY_ROOT}/cmake/InstallGrpc.cmake"
+  printf 'CMAKE_PREFIX_PATH=%q\n' "${grpc_prefix}"
 }
 
 normalize_git_bash_path() {

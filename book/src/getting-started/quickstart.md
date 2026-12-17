@@ -4,10 +4,14 @@ The curated examples build app sources the same way downstream applications cons
 
 ## 1. Install dependencies
 
-Follow the platform instructions in [Installation and Build](installation.md). On Windows, run the repository helper from Git Bash before the example runner:
+Follow the platform instructions in [Installation and Build](installation.md).
+On Debian, Ubuntu, and Windows Git Bash, run the repository helper before the
+example runner:
 
 ```bash
 ./scripts/install_build_deps.sh
+# On Debian or Ubuntu
+export CMAKE_PREFIX_PATH="$HOME/.local/a2a-deps/grpc${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
 ```
 
 ## 2. Run the smallest end-to-end example
@@ -47,7 +51,8 @@ Use these when validating event streams, webhook configuration flows, or server-
 
 ## 5. Consume an installed SDK package
 
-After installing the SDK into a prefix, build the same app source with `find_package(a2a_cpp CONFIG REQUIRED)`:
+After installing the v0.6.0 [CMake package](../build/cmake.md#install-as-a-cmake-package),
+build the same app source against that prefix:
 
 ```bash
 cmake -S examples/installed_package_consumer -B build-installed-example \
@@ -57,7 +62,10 @@ cmake --build build-installed-example --parallel
 ./build-installed-example/a2a_example
 ```
 
-For Visual Studio, add `--config RelWithDebInfo` to the build and run `build-installed-example/RelWithDebInfo/a2a_example.exe`.
+For Visual Studio, pass the toolchain and triplets used to build the SDK, add
+`--config RelWithDebInfo` to the build, and run
+`build-installed-example/RelWithDebInfo/a2a_example.exe`. For a managed install,
+use the [vcpkg overlay](../build/consumers.md#with-the-local-vcpkg-overlay).
 
 ## 6. Validate your local checkout
 
@@ -69,4 +77,16 @@ For documentation-only edits, use `mdbook build book` instead of the full code v
 
 ## Continue with a production tutorial
 
-The programs under `examples/apps/` are focused deterministic capability examples. The standalone projects under `examples/tutorials/` are realistic multi-process applications: a CLI discovers a coordinator, which discovers and delegates to a specialist over HTTP+JSON. After `hello_agent`, run either `job_application_assistant` or `customer_support_copilot` with `./scripts/run_tutorials.sh`; a streaming production tutorial is the planned next step.
+The standalone projects under `examples/tutorials/` demonstrate a CLI discovering
+a coordinator that delegates to a specialist over HTTP+JSON. The
+[tutorial guide](../examples/tutorials.md) covers the native Job Application
+Assistant smoke run and the Docker Compose flow for Customer Support Copilot.
+
+## Try the opt-in async examples
+
+SDK v0.6.0 adds `async_unary_client` (no Asio requirement), `asio_executor`,
+`blocking_executor`, `async_grpc_server`, and `event_http_server`.
+Follow [async consumer setup](../build/consumers.md#async-consumers-sdk-v060)
+to build them from FetchContent or an installed package. Coroutine server
+examples require `A2A_ENABLE_ASIO=ON` and link `a2a::asio`; synchronous builds
+remain the default. PostgreSQL store I/O remains synchronous.

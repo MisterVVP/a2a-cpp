@@ -36,6 +36,7 @@
 #include "a2a/server/grpc_server_transport.h"
 #include "a2a/server/json_rpc_server_transport.h"
 #include "a2a/server/rest_server_transport.h"
+#include "a2a/server/rest_transport.h"
 #include "example_support.h"
 
 namespace {
@@ -188,7 +189,8 @@ class ProtocolVersionIntegrationTest : public testing::TestWithParam<Binding> {
       server_->Shutdown();
     }
   }
-  a2a::core::Result<a2a::client::HttpClientResponse> Handle(const a2a::client::HttpRequest& request) const {
+  [[nodiscard]] a2a::core::Result<a2a::client::HttpClientResponse> Handle(
+      const a2a::client::HttpRequest& request) const {
     const auto aliases = std::ranges::count_if(request.headers, [](const auto& header) {
       return a2a::core::strings::EqualsAsciiCaseInsensitive(header.first, a2a::core::Version::kHeaderName);
     });
@@ -263,7 +265,7 @@ class ProtocolVersionIntegrationTest : public testing::TestWithParam<Binding> {
     context.AddMetadata(std::string(kLowercaseVersionHeader), std::string(kPatchVersion));
     lf::a2a::v1::Task task;
     const auto status = stub->GetTask(&context, GetRequest(), &task);
-    EXPECT_EQ(status.error_code(), grpc::StatusCode::UNIMPLEMENTED);
+    EXPECT_EQ(status.error_code(), grpc::StatusCode::FAILED_PRECONDITION);
     CheckGrpcProtocolCode(context);
   }
   static void CheckGrpcProtocolCode(const grpc::ClientContext& context) {
@@ -274,12 +276,13 @@ class ProtocolVersionIntegrationTest : public testing::TestWithParam<Binding> {
               a2a::core::protocol_codes::kUnsupportedOperation);
   }
   void CheckHttpWirePatch() const {
-    std::string url = std::string(kRestUrl).append("/tasks/").append(kTaskId);
+    std::string url = std::string(kRestUrl).append(a2a::server::RestEndpointPaths::kTaskResourcePrefix).append(kTaskId);
     if (GetParam() == Binding::kJsonRpc) {
       url = kRpcUrl;
     }
     const auto response =
-        Handle({.method = GetParam() == Binding::kRest ? "GET" : "POST",
+        Handle({.method = std::string(GetParam() == Binding::kRest ? a2a::core::http::kMethodGet
+                                                                   : a2a::core::http::kMethodPost),
                 .url = url,
                 .headers = {{std::string(a2a::core::Version::kHeaderName), std::string(kPatchVersion)},
                             {std::string(a2a::core::http::kContentTypeHeaderName),
@@ -291,7 +294,7 @@ class ProtocolVersionIntegrationTest : public testing::TestWithParam<Binding> {
   static void ExpectVersionFailure(const a2a::core::Error& error) {
     switch (GetParam()) {
       case Binding::kGrpc:
-        EXPECT_EQ(error.protocol_code(), std::to_string(static_cast<int>(grpc::StatusCode::UNIMPLEMENTED)));
+        EXPECT_EQ(error.protocol_code(), std::to_string(static_cast<int>(grpc::StatusCode::FAILED_PRECONDITION)));
         break;
       case Binding::kJsonRpc:
         EXPECT_EQ(error.protocol_code(), a2a::core::protocol_codes::kVersionNotSupported);

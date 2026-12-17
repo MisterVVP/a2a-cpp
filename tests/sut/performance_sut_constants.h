@@ -9,4 +9,8 @@ namespace a2a::tests::sut {
 
 constexpr std::string_view kDiagnosticsResetPath = "/_a2a/performance/reset-subscription-diagnostics";
 
+constexpr auto kPerformancePhaseHeader = "x-a2a-perf-phase";
+constexpr std::string_view kPerformanceMeasuredPhase = "measurement";
+constexpr std::string_view kPerformanceWarmupPhase = "warmup";
+
 }  // namespace a2a::tests::sut

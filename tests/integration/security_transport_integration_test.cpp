@@ -33,11 +33,11 @@
 namespace {
 using Binding = a2a::client::PreferredTransport;
 using namespace a2a::tests::security;
-constexpr char kCertificateEnv[] = "A2A_TCK_TLS_CERT_FILE";
-constexpr char kPrivateKeyEnv[] = "A2A_TCK_TLS_KEY_FILE";
-constexpr char kCaEnv[] = "A2A_SECURITY_CA_FILE";
-constexpr char kTlsHostEnv[] = "A2A_SECURITY_TLS_HOST";
-constexpr char kModeEnv[] = "A2A_SECURITY_MODE";
+constexpr const char* kCertificateEnv = "A2A_TCK_TLS_CERT_FILE";
+constexpr const char* kPrivateKeyEnv = "A2A_TCK_TLS_KEY_FILE";
+constexpr const char* kCaEnv = "A2A_SECURITY_CA_FILE";
+constexpr const char* kTlsHostEnv = "A2A_SECURITY_TLS_HOST";
+constexpr const char* kModeEnv = "A2A_SECURITY_MODE";
 constexpr std::string_view kTrustedMode = "trusted";
 constexpr std::string_view kPlaintextMode = "plaintext";
 constexpr std::string_view kHostSeparator = ":";
@@ -382,7 +382,7 @@ class SecurityTransportIntegrationTest : public testing::TestWithParam<Binding> 
     ASSERT_FALSE(first.value().next_page_token.empty());
     query->page_token = first.value().next_page_token;
   }
-  std::string ServerErrorMessage(const a2a::core::Error& error) const {
+  [[nodiscard]] std::string ServerErrorMessage(const a2a::core::Error& error) const {
     if (GetParam() == Binding::kGrpc) {
       return std::string(error.message());
     }

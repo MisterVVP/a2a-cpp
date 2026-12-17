@@ -4,6 +4,7 @@
 #include <google/protobuf/unknown_field_set.h>
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -25,6 +26,8 @@
 #include "a2a/v1/a2a.pb.h"
 
 namespace {
+
+using namespace std::string_view_literals;
 
 constexpr std::string_view kContextAlpha = "context-alpha";
 constexpr std::string_view kContextBeta = "context-beta";
@@ -50,8 +53,10 @@ constexpr int kUnknownTaskFieldNumber = 1000;
 constexpr std::uint64_t kUnknownTaskFieldValue = 42;
 
 constexpr auto kMaximumUpdateTime = std::numeric_limits<std::int64_t>::max();
-constexpr char kTimestampLimitMessageId[] = "timestamp-limit-new-message";
-constexpr char kBinaryCursorId[] = "cursor:\0boundary";
+constexpr const char* kTimestampLimitMessageId = "timestamp-limit-new-message";
+constexpr std::string_view kBinaryCursorId = "cursor:\0boundary"sv;
+constexpr auto kMalformedTokens = std::to_array<std::string_view>(
+    {"0", "12", "12x", "a2a2_313a61", "a2a1_", "a2a1_0", "a2a1_zz", "a2a1_2d313a61", "a2a1_30313a61", "a2a1_313a"});
 
 a2a::server::InMemoryTaskStore::UpdateClock MakeAdvancingStorageClock() {
   return [now = kInitialStorageUpdateMicros]() mutable { return now++; };
@@ -571,8 +576,7 @@ TEST(ServerTaskUtilitiesTest, ValidatesVersionedCursorTokens) {
 }
 
 TEST(ServerTaskUtilitiesTest, RoundTripsBinaryCursorIds) {
-  const a2a::server::ListTaskCursor cursor{.updated_at = kMaximumUpdateTime,
-                                           .task_id = std::string(kBinaryCursorId, sizeof(kBinaryCursorId) - 1U)};
+  const a2a::server::ListTaskCursor cursor{.updated_at = kMaximumUpdateTime, .task_id = std::string(kBinaryCursorId)};
   const auto parsed = a2a::server::ParseListPageToken(a2a::server::EncodeListPageToken(cursor));
   ASSERT_TRUE(parsed.ok());
   const auto& boundary = parsed.value();
@@ -584,8 +588,6 @@ TEST(ServerTaskUtilitiesTest, RoundTripsBinaryCursorIds) {
 }
 
 TEST(ServerTaskUtilitiesTest, RejectsMalformedCursorTokens) {
-  constexpr std::string_view kMalformedTokens[] = {"0",      "12",      "12x",           "a2a2_313a61",   "a2a1_",
-                                                   "a2a1_0", "a2a1_zz", "a2a1_2d313a61", "a2a1_30313a61", "a2a1_313a"};
   for (const auto malformed : kMalformedTokens) {
     EXPECT_FALSE(a2a::server::ParseListPageToken(malformed).ok()) << malformed;
   }
