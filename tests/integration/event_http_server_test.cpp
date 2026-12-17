@@ -1411,26 +1411,41 @@ std::vector<lf::a2a::v1::StreamResponse> LargePair() {
 
 class BackpressuredPairBackend final : public engine::CoroutineAgentExecutor {
  public:
+  using StreamHandle = std::weak_ptr<engine::AsyncServerStreamSession>;
+
   asio::awaitable<core::Result<void>> SendStreamingMessage(
       lf::a2a::v1::SendMessageRequest /*request*/, engine::RequestExecutionContext /*context*/,
       std::shared_ptr<engine::AsyncServerStreamSession> stream) override {
-    struct Cleanup final {
-      BackpressuredPairBackend& backend;
-      ~Cleanup() {
-        ++backend.cleanup;
-        backend.finished.set_value();
-      }
-    } cleanup{*this};
-    co_return co_await stream->WriteBatch(LargePair());
+    started.set_value(stream);
+    return stream->WriteBatch(LargePair());
   }
 
-  std::promise<void> finished;
-  std::atomic_size_t cleanup{0};
+  std::promise<StreamHandle> started;
 };
+
+bool WaitForPairRelease(const BackpressuredPairBackend::StreamHandle& stream) {
+  const auto deadline = std::chrono::steady_clock::now() + kTimeout;
+  while (!stream.expired() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(kBackpressureObservation);
+  }
+  return stream.expired();
+}
+
+void StopBackpressuredPair(ConcurrentClose close, Tcp::socket& peer, http_runtime::EventHttpListener& listener,
+                           engine::AsyncRuntime& runtime) {
+  if (close == ConcurrentClose::kPeerReset) {
+    peer.set_option(asio::socket_base::linger(true, 0));
+    peer.close();
+  } else if (close == ConcurrentClose::kListenerShutdown) {
+    listener.Shutdown();
+  } else {
+    runtime.Shutdown();
+  }
+}
 
 void ExpectPairCleanup(ConcurrentClose close) {
   auto backend = std::make_shared<BackpressuredPairBackend>();
-  auto finished = backend->finished.get_future();
+  auto started = backend->started.get_future();
   engine::AsyncRuntime runtime(backend);
   EventHttpServerOptions options;
   options.heartbeat_interval = std::chrono::milliseconds::zero();
@@ -1457,16 +1472,11 @@ void ExpectPairCleanup(ConcurrentClose close) {
   peer.connect({asio::ip::address_v4::loopback(), listener.port()});
   asio::write(peer, asio::buffer(Post(kRestStreamPath, kRestStreamBody, false)));
   ASSERT_EQ(partial_write.wait_for(kTimeout), std::future_status::ready);
-  if (close == ConcurrentClose::kPeerReset) {
-    peer.set_option(asio::socket_base::linger(true, 0));
-    peer.close();
-  } else if (close == ConcurrentClose::kListenerShutdown) {
-    listener.Shutdown();
-  } else {
-    runtime.Shutdown();
-  }
-  EXPECT_EQ(finished.wait_for(kTimeout), std::future_status::ready);
-  EXPECT_EQ(backend->cleanup.load(), 1U);
+  ASSERT_EQ(started.wait_for(kTimeout), std::future_status::ready);
+  const auto stream = started.get();
+  EXPECT_FALSE(stream.expired());
+  StopBackpressuredPair(close, peer, listener, runtime);
+  EXPECT_TRUE(WaitForPairRelease(stream));
   listener.Shutdown();
   listener.Join();
 }
