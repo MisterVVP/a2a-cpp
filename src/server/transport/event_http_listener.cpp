@@ -929,7 +929,8 @@ struct EventHttpListener::Impl final {
 };
 
 EventHttpListener::EventHttpListener(EventHttpServer::AsyncHandler handler, NativeHttpHandler native_handler,
-                                     EventHttpServerOptions options, http_runtime::SelectNativeLane select_lane)
+                                     EventHttpServerOptions options, SelectNativeLane select_lane,
+                                     SocketWriteProbe probe)
     : impl_(std::make_unique<Impl>(std::move(handler), std::move(native_handler), std::move(options),
                                    std::move(select_lane), std::move(probe))) {}
 
