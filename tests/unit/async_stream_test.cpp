@@ -203,6 +203,21 @@ TEST_F(AsyncStreamTest, DeadlineBetweenReadyEventsPreventsSecondWrite) {
   EXPECT_EQ(sink->events.size(), 1U);
 }
 
+TEST_F(AsyncStreamTest, ActiveSubscriptionPreventsPairBatching) {
+  auto subscription_sink = std::make_shared<FakeStreamSink>();
+  auto subscription = dispatcher->DispatchStream(StreamRequest(true), {}, subscription_sink, [](auto, auto) {});
+  ASSERT_TRUE(subscription.ok());
+  ASSERT_TRUE(PumpUntil(loop, [&] { return !subscription_sink->events.empty(); }));
+  application->batch = true;
+  application->event_count = kReadyPairSize;
+  auto pair = std::make_shared<PairSink>(sink);
+  ASSERT_NE(Send(false, {}, pair), nullptr);
+  EXPECT_TRUE(Receive());
+  EXPECT_EQ(pair->pairs, 0U);
+  EXPECT_EQ(sink->events.size(), kReadyPairSize);
+  dispatcher->Cancel(subscription.value());
+}
+
 TEST_F(AsyncStreamTest, WriteFailurePropagatesAndStopsProduction) {
   sink->automatic = false;
   ASSERT_NE(Send(), nullptr);

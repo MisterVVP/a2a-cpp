@@ -50,24 +50,45 @@ constexpr std::string_view kInvalidOptions = "HTTP server requires a handler, po
 constexpr std::string_view kInvalidNetworkWorkers = "HTTP network worker count must be automatic, one, or two";
 constexpr std::string_view kBlockingStream = "Legacy stream writers require the synchronous HTTP runtime";
 
+class ChunkView final {
+ public:
+  explicit ChunkView(std::string_view payload) : payload_(payload) {
+    const auto converted = std::to_chars(prefix_.data(), prefix_.data() + kHexBytes, payload.size(), 16);
+    prefix_size_ =
+        static_cast<std::size_t>(std::ranges::copy(core::http::kLineTerminator, converted.ptr).out - prefix_.data());
+  }
+
+  [[nodiscard]] std::size_t size() const noexcept {
+    return prefix_size_ + payload_.size() + core::http::kLineTerminator.size();
+  }
+
+  void AppendTo(std::string& output) const {
+    output.append(prefix_.data(), prefix_size_);
+    output.append(payload_);
+    output.append(core::http::kLineTerminator);
+  }
+
+  void FrameOwned(std::string& output) const {
+    output.insert(0, prefix_.data(), prefix_size_);
+    output.append(core::http::kLineTerminator);
+  }
+
+ private:
+  std::string_view payload_;
+  std::array<char, kHexBytes + core::http::kLineTerminator.size()> prefix_{};
+  std::size_t prefix_size_ = 0;
+};
+
 std::string Chunk(std::string_view bytes) {
-  std::array<char, kHexBytes> hex{};
-  const auto converted = std::to_chars(hex.data(), hex.data() + hex.size(), bytes.size(), 16);
+  const ChunkView chunk(bytes);
   std::string result;
-  result.reserve(static_cast<std::size_t>(converted.ptr - hex.data()) + bytes.size() + 4U);
-  result.append(hex.data(), converted.ptr);
-  result.append(core::http::kLineTerminator);
-  result.append(bytes);
-  result.append(core::http::kLineTerminator);
+  result.reserve(chunk.size());
+  chunk.AppendTo(result);
   return result;
 }
 
 std::string ChunkOwned(std::string bytes) {
-  std::array<char, kHexBytes + core::http::kLineTerminator.size()> prefix{};
-  const auto converted = std::to_chars(prefix.data(), prefix.data() + kHexBytes, bytes.size(), 16);
-  const auto* end = std::ranges::copy(core::http::kLineTerminator, converted.ptr).out;
-  bytes.insert(0, prefix.data(), static_cast<std::size_t>(end - prefix.data()));
-  bytes.append(core::http::kLineTerminator);
+  ChunkView(bytes).FrameOwned(bytes);
   return bytes;
 }
 
@@ -101,10 +122,11 @@ struct NetworkLoop final {
 
 struct Runtime final {
   Runtime(EventHttpServer::AsyncHandler callback, EventHttpServerOptions settings,
-          http_runtime::SelectNativeLane select_lane, bool native_binding)
+          http_runtime::SelectNativeLane select_lane, bool native_binding, http_runtime::SocketWriteProbe probe)
       : handler(std::move(callback)),
         options(std::move(settings)),
         select_lane(std::move(select_lane)),
+        write_probe(std::move(probe)),
         secondary(UseSecondLoop(options, native_binding) ? std::make_unique<NetworkLoop>() : nullptr),
         acceptor(network.context),
         drains(NetworkWorkers()) {}
@@ -132,6 +154,7 @@ struct Runtime final {
   std::shared_ptr<const http_runtime::NativeHttpHandler> native_handler;
   EventHttpServerOptions options;
   const http_runtime::SelectNativeLane select_lane;
+  const http_runtime::SocketWriteProbe write_probe;
   NetworkLoop network;
   const std::unique_ptr<NetworkLoop> secondary;
   asio::io_context application;
@@ -207,6 +230,9 @@ class Connection final : public std::enable_shared_from_this<Connection> {
   void Start() {
     IoError error;
     error = socket_.set_option(Tcp::no_delay(true), error);
+    if (runtime_->write_probe.send_buffer_bytes > 0) {
+      error = socket_.set_option(asio::socket_base::send_buffer_size(runtime_->write_probe.send_buffer_bytes), error);
+    }
     const auto endpoint = socket_.remote_endpoint(error);
     if (!error) {
       remote_ = endpoint.address().to_string();
@@ -362,6 +388,16 @@ class Connection final : public std::enable_shared_from_this<Connection> {
         self->writing_ = false;
       }
     };
+    if (const auto& progress = runtime_->write_probe.progress) {
+      asio::async_write(
+          socket_, asio::buffer(active_output_.bytes),
+          [&progress, size = active_output_.bytes.size()](IoError error, std::size_t transferred) {
+            progress(size, transferred);
+            return asio::transfer_all()(error, transferred);
+          },
+          asio::bind_immediate_executor(loop_.context.get_executor(), std::move(finished)));
+      return;
+    }
     asio::async_write(socket_, asio::buffer(active_output_.bytes),
                       asio::bind_immediate_executor(loop_.context.get_executor(), std::move(finished)));
   }
@@ -757,13 +793,15 @@ engine::InitialStreamPair::PendingWrite NativeConnectionStream::TryStartPair(con
                                                                              std::string_view second) {
   auto head = connection_->EncodeResponse(response, reusable_, true);
   const auto limit = connection_->max_output_bytes_;
-  for (const auto payload : {first, second}) {
-    const auto chunk = Chunk(payload);
-    if (head.bytes.size() > limit || chunk.size() > limit - head.bytes.size()) {
-      return {};
-    }
-    head.bytes.append(chunk);
+  const ChunkView first_chunk(first);
+  const ChunkView second_chunk(second);
+  if (head.bytes.size() > limit || first_chunk.size() > limit - head.bytes.size() ||
+      second_chunk.size() > limit - head.bytes.size() - first_chunk.size()) {
+    return {};
   }
+  head.bytes.reserve(head.bytes.size() + first_chunk.size() + second_chunk.size());
+  first_chunk.AppendTo(head.bytes);
+  second_chunk.AppendTo(head.bytes);
   close_ = head.close;
   headers_queued_ = true;
   return connection_->Send(std::move(head.bytes), gate_, true);
@@ -814,9 +852,9 @@ namespace http_runtime {
 
 struct EventHttpListener::Impl final {
   Impl(EventHttpServer::AsyncHandler handler, NativeHttpHandler native_handler, EventHttpServerOptions options,
-       http_runtime::SelectNativeLane select_lane)
+       http_runtime::SelectNativeLane select_lane, SocketWriteProbe probe)
       : runtime(std::make_shared<Runtime>(std::move(handler), std::move(options), std::move(select_lane),
-                                          static_cast<bool>(native_handler))) {
+                                          static_cast<bool>(native_handler), std::move(probe))) {
     if (native_handler) {
       runtime->native_handler = std::make_shared<const NativeHttpHandler>(std::move(native_handler));
     }
@@ -893,7 +931,7 @@ struct EventHttpListener::Impl final {
 EventHttpListener::EventHttpListener(EventHttpServer::AsyncHandler handler, NativeHttpHandler native_handler,
                                      EventHttpServerOptions options, http_runtime::SelectNativeLane select_lane)
     : impl_(std::make_unique<Impl>(std::move(handler), std::move(native_handler), std::move(options),
-                                   std::move(select_lane))) {}
+                                   std::move(select_lane), std::move(probe))) {}
 
 std::size_t EventHttpListener::network_workers() const noexcept { return impl_->runtime->NetworkWorkers(); }
 

@@ -126,7 +126,7 @@ class CheckedStream final : public AsyncServerStreamSession {
       co_return Reject(core::Error::Validation(kConcurrentWrite));
     }
     const Reservation reservation{.writing = writing_};
-    if (!wrote_event_ && initial_pair_ && events.size() == 2 &&
+    if (!wrote_event_ && initial_pair_ != nullptr && events.size() == 2 &&
         admission_->active.load(std::memory_order_relaxed) == 1 && !source_->Context().Deadline().has_value()) {
       if (auto ready = CheckWrite(); !ready.ok()) {
         co_return ready;

@@ -613,20 +613,38 @@ TEST(EventHttpServer, NativeDiscoveryCompletesWithoutDispatchAdmission) {
   runtime.Join();
 }
 
-std::string PipelineNativeRequest(std::string_view request, EventHttpServerOptions options = {}) {
+std::string PipelineNativeRequest(std::string_view request, EventHttpServerOptions options = {},
+                                  http_runtime::SocketWriteProbe probe = {}) {
   engine::AsyncRuntime runtime(std::make_shared<NativeBackend>());
   options.max_pending_requests = 1;
   options.idle_timeout = kTimeout;
-  EventHttpServer server(runtime.dispatcher(), {}, {}, options);
+  auto handler = http_runtime::EventHttpHandlerFactory::Native(runtime.dispatcher(), {}, {});
+  http_runtime::EventHttpListener server({}, std::move(handler), options, {}, std::move(probe));
   if (const auto started = server.Start(); !started.ok()) {
     ADD_FAILURE() << started.error().message();
     return {};
   }
   asio::io_context io;
-  auto peer = Connect(io, server);
+  Tcp::socket peer(io);
+  peer.connect({asio::ip::address_v4::loopback(), server.port()});
   const auto requests = std::string(request).append(kRestTask);
   asio::write(peer, asio::buffer(requests));
   return ReadToEnd(peer);
+}
+
+struct ObservedResponse final {
+  std::string bytes;
+  std::vector<std::size_t> write_sizes;
+};
+
+ObservedResponse ObservePipelinedWrites(std::string_view request, EventHttpServerOptions options = {}) {
+  ObservedResponse response;
+  response.bytes = PipelineNativeRequest(request, options, {.progress = [&](std::size_t size, std::size_t consumed) {
+                                           if (consumed == 0) {
+                                             response.write_sizes.push_back(size);
+                                           }
+                                         }});
+  return response;
 }
 
 void ExpectFinalChunkBeforeNextResponse(const std::string& response) {
@@ -638,18 +656,30 @@ void ExpectFinalChunkBeforeNextResponse(const std::string& response) {
   EXPECT_EQ(next.find(kFinalChunk), std::string::npos) << response;
 }
 
+constexpr std::size_t kPairedPipelineWrites = 3;
+constexpr std::size_t kSequentialPipelineWrites = 4;
+constexpr std::size_t kSecondEventWrite = 1;
+
+void ExpectPairedPipeline(std::string_view request) {
+  const auto sequential = ObservePipelinedWrites(request, {.max_sse_batch_payload_bytes = 0});
+  const auto paired = ObservePipelinedWrites(request);
+  ExpectFinalChunkBeforeNextResponse(paired.bytes);
+  const auto first = paired.bytes.find(kBurstEventIds.front());
+  const auto second = paired.bytes.find(kBurstEventIds.back());
+  ASSERT_NE(second, std::string::npos);
+  EXPECT_LT(first, second);
+  EXPECT_EQ(paired.bytes, sequential.bytes);
+  ASSERT_EQ(sequential.write_sizes.size(), kSequentialPipelineWrites);
+  ASSERT_EQ(paired.write_sizes.size(), kPairedPipelineWrites);
+  EXPECT_EQ(paired.write_sizes.front(), sequential.write_sizes.front() + sequential.write_sizes[kSecondEventWrite]);
+  const auto bounded = ObservePipelinedWrites(request, {.max_output_bytes = kBoundedBurstOutputBytes});
+  EXPECT_EQ(bounded.bytes, sequential.bytes);
+  EXPECT_EQ(bounded.write_sizes, sequential.write_sizes);
+}
+
 TEST(EventHttpServer, ReadyFinitePairPreservesBothChunksAndPipelinedResponse) {
-  for (const auto& request : {Post(kRestStreamPath, kRestStreamBody, false), Post(kRpcPath, kRpcStreamBody, false)}) {
-    const auto sequential = PipelineNativeRequest(request, {.max_sse_batch_payload_bytes = 0});
-    const auto paired = PipelineNativeRequest(request);
-    ExpectFinalChunkBeforeNextResponse(paired);
-    const auto first = paired.find(kBurstEventIds.front());
-    const auto second = paired.find(kBurstEventIds.back());
-    ASSERT_NE(second, std::string::npos);
-    EXPECT_LT(first, second);
-    EXPECT_EQ(paired, sequential);
-    EXPECT_EQ(PipelineNativeRequest(request, {.max_output_bytes = kBoundedBurstOutputBytes}), sequential);
-  }
+  ExpectPairedPipeline(Post(kRestStreamPath, kRestStreamBody, false));
+  ExpectPairedPipeline(Post(kRpcPath, kRpcStreamBody, false));
 }
 
 TEST(EventHttpServer, NativeEmptyStreamTerminatesOnceBeforePipelinedResponse) {
@@ -1349,6 +1379,90 @@ TEST(EventHttpServer, NativeWriteCancellationRacesPeerReset) {
 
 TEST(EventHttpServer, NativeWriteCancellationRacesListenerShutdown) {
   ExpectNativeWriteCancellation(ConcurrentClose::kListenerShutdown);
+}
+
+constexpr std::size_t kLargePairIdBytes = 256U * 1024U;
+constexpr std::size_t kLargePairPayloadLimit = 3U * kLargePairIdBytes;
+
+class BackpressuredPairBackend final : public engine::CoroutineAgentExecutor {
+ public:
+  asio::awaitable<core::Result<void>> SendStreamingMessage(
+      lf::a2a::v1::SendMessageRequest /*request*/, engine::RequestExecutionContext /*context*/,
+      std::shared_ptr<engine::AsyncServerStreamSession> stream) override {
+    struct Cleanup final {
+      BackpressuredPairBackend& backend;
+      ~Cleanup() {
+        ++backend.cleanup;
+        backend.finished.set_value();
+      }
+    } cleanup{*this};
+    std::vector<lf::a2a::v1::StreamResponse> events;
+    for (const auto id : {kBurstEventIds.front(), kBurstEventIds.back()}) {
+      auto* update = events.emplace_back().mutable_status_update();
+      update->set_task_id(std::string(id));
+      update->set_context_id(std::string(kLargePairIdBytes, 'c'));
+      update->mutable_status()->set_state(lf::a2a::v1::TASK_STATE_WORKING);
+    }
+    auto written = co_await stream->WriteBatch(std::move(events));
+    acknowledged.store(written.ok());
+    co_return written;
+  }
+
+  std::promise<void> finished;
+  std::atomic_size_t cleanup{0};
+  std::atomic_bool acknowledged{false};
+};
+
+void ExpectPairCleanup(ConcurrentClose close) {
+  auto backend = std::make_shared<BackpressuredPairBackend>();
+  auto finished = backend->finished.get_future();
+  engine::AsyncRuntime runtime(backend);
+  EventHttpServerOptions options;
+  options.heartbeat_interval = std::chrono::milliseconds::zero();
+  options.max_output_bytes = kLargePairPayloadLimit;
+  options.max_sse_batch_payload_bytes = kLargePairPayloadLimit;
+  options.max_sse_batch_id_bytes = kLargePairIdBytes;
+  std::optional<std::promise<void>> partial(std::in_place);
+  auto partial_write = partial->get_future();
+  auto handler = http_runtime::EventHttpHandlerFactory::Native(runtime.dispatcher(), {}, {});
+  http_runtime::EventHttpListener listener(
+      {}, std::move(handler), options, {},
+      {.progress =
+           [&partial](std::size_t size, std::size_t consumed) {
+             if (partial.has_value() && size > 2U * kLargePairIdBytes && consumed > 0 && consumed < size) {
+               partial->set_value();
+               partial.reset();
+             }
+           },
+       .send_buffer_bytes = kSlowReceiveBytes});
+  ASSERT_TRUE(listener.Start().ok());
+  asio::io_context io;
+  Tcp::socket peer(io, Tcp::v4());
+  peer.set_option(asio::socket_base::receive_buffer_size(kSlowReceiveBytes));
+  peer.connect({asio::ip::address_v4::loopback(), listener.port()});
+  asio::write(peer, asio::buffer(Post(kRestStreamPath, kRestStreamBody, false)));
+  ASSERT_EQ(partial_write.wait_for(kTimeout), std::future_status::ready);
+  if (close == ConcurrentClose::kPeerReset) {
+    peer.set_option(asio::socket_base::linger(true, 0));
+    peer.close();
+  } else if (close == ConcurrentClose::kListenerShutdown) {
+    listener.Shutdown();
+  } else {
+    runtime.Shutdown();
+  }
+  EXPECT_EQ(finished.wait_for(kTimeout), std::future_status::ready);
+  EXPECT_EQ(backend->cleanup.load(), 1U);
+  EXPECT_FALSE(backend->acknowledged.load());
+  listener.Shutdown();
+  listener.Join();
+}
+
+TEST(EventHttpServer, CancelsPartiallyWrittenInitialPair) { ExpectPairCleanup(ConcurrentClose::kNone); }
+
+TEST(EventHttpServer, PeerResetReleasesPartiallyWrittenInitialPair) { ExpectPairCleanup(ConcurrentClose::kPeerReset); }
+
+TEST(EventHttpServer, ShutdownDrainsPartiallyWrittenInitialPair) {
+  ExpectPairCleanup(ConcurrentClose::kListenerShutdown);
 }
 
 constexpr std::string_view kMalformedRequest = "POST / HTTP/1.1\r\nContent-Length: -1\r\n\r\n";
