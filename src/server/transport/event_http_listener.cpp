@@ -202,11 +202,17 @@ class NativeConnectionStream final : public http_runtime::NativeHttpStream {
   [[nodiscard]] http_runtime::NativeHttpBatchLimits BatchLimits() const noexcept override;
   engine::InitialStreamPair::PendingWrite TryStartPair(const HttpServerResponse& response, std::string_view first,
                                                        std::string_view second) override;
+  [[nodiscard]] bool StageFinitePair(const HttpServerResponse& response, std::string_view first,
+                                     std::string_view second) override;
+  void FinishFinitePair() override;
   void Finish(std::string error_event) override;
   void FinishEmpty(HttpServerResponse response) override;
   void Abort() override;
 
  private:
+  std::optional<std::string> FramePair(const HttpServerResponse& response, std::string_view first,
+                                       std::string_view second, std::string_view suffix);
+  std::optional<std::string> finite_pair_;
   std::shared_ptr<Connection> connection_;
   std::shared_ptr<engine::RequestExecution> execution_;
   const std::shared_ptr<StreamGate> gate_ = std::make_shared<StreamGate>();
@@ -791,20 +797,42 @@ asio::awaitable<core::Result<void>> NativeConnectionStream::Start(HttpServerResp
 engine::InitialStreamPair::PendingWrite NativeConnectionStream::TryStartPair(const HttpServerResponse& response,
                                                                              std::string_view first,
                                                                              std::string_view second) {
+  auto bytes = FramePair(response, first, second, {});
+  if (!bytes.has_value()) {
+    return {};
+  }
+  headers_queued_ = true;
+  return connection_->Send(std::move(*bytes), gate_, true);
+}
+
+bool NativeConnectionStream::StageFinitePair(const HttpServerResponse& response, std::string_view first,
+                                             std::string_view second) {
+  finite_pair_ = FramePair(response, first, second, kFinalChunk);
+  return finite_pair_.has_value();
+}
+
+void NativeConnectionStream::FinishFinitePair() {
+  connection_->PostTerminalResponse(execution_, {},
+                                    {.bytes = std::move(finite_pair_.value()), .close = close_, .preceding_chunk = {}});
+}
+
+std::optional<std::string> NativeConnectionStream::FramePair(const HttpServerResponse& response, std::string_view first,
+                                                             std::string_view second, std::string_view suffix) {
   auto head = connection_->EncodeResponse(response, reusable_, true);
   const auto limit = connection_->max_output_bytes_;
   const ChunkView first_chunk(first);
   const ChunkView second_chunk(second);
   if (head.bytes.size() > limit || first_chunk.size() > limit - head.bytes.size() ||
-      second_chunk.size() > limit - head.bytes.size() - first_chunk.size()) {
+      second_chunk.size() > limit - head.bytes.size() - first_chunk.size() ||
+      suffix.size() > limit - head.bytes.size() - first_chunk.size() - second_chunk.size()) {
     return {};
   }
-  head.bytes.reserve(head.bytes.size() + first_chunk.size() + second_chunk.size());
+  head.bytes.reserve(head.bytes.size() + first_chunk.size() + second_chunk.size() + suffix.size());
   first_chunk.AppendTo(head.bytes);
   second_chunk.AppendTo(head.bytes);
+  head.bytes.append(suffix);
   close_ = head.close;
-  headers_queued_ = true;
-  return connection_->Send(std::move(head.bytes), gate_, true);
+  return std::move(head.bytes);
 }
 
 asio::awaitable<core::Result<void>> NativeConnectionStream::Write(std::string bytes) {

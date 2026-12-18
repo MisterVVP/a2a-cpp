@@ -279,7 +279,18 @@ constexpr std::string_view kPostHeaders = " HTTP/1.1\r\nA2A-Version: 1.0\r\nCont
 constexpr std::string_view kCloseHeader = "Connection: close\r\n";
 constexpr std::string_view kLengthHeader = "Content-Length: ";
 
-class NativeBackend final : public engine::CoroutineAgentExecutor {
+std::vector<lf::a2a::v1::StreamResponse> NativeFiniteEvents() {
+  std::vector<lf::a2a::v1::StreamResponse> events;
+  for (const auto id : {kBurstEventIds.front(), kBurstEventIds.back()}) {
+    auto* update = events.emplace_back().mutable_status_update();
+    update->set_task_id(std::string(kNativeId));
+    update->set_context_id(std::string(id));
+    update->mutable_status()->set_state(lf::a2a::v1::TASK_STATE_WORKING);
+  }
+  return events;
+}
+
+class NativeBackend : public engine::CoroutineAgentExecutor {
  public:
   asio::awaitable<core::Result<lf::a2a::v1::SendMessageResponse>> SendMessage(
       lf::a2a::v1::SendMessageRequest /*request*/, engine::RequestExecutionContext /*context*/) override {
@@ -330,14 +341,7 @@ class NativeBackend final : public engine::CoroutineAgentExecutor {
       lf::a2a::v1::SendMessageRequest request, engine::RequestExecutionContext /*context*/,
       std::shared_ptr<engine::AsyncServerStreamSession> stream) override {
     if (request.has_message()) {
-      std::vector<lf::a2a::v1::StreamResponse> pair;
-      for (const auto id : {kBurstEventIds.front(), kBurstEventIds.back()}) {
-        auto* update = pair.emplace_back().mutable_status_update();
-        update->set_task_id(std::string(kNativeId));
-        update->set_context_id(std::string(id));
-        update->mutable_status()->set_state(lf::a2a::v1::TASK_STATE_WORKING);
-      }
-      co_return co_await stream->WriteBatch(std::move(pair));
+      co_return co_await stream->WriteBatch(NativeFiniteEvents());
     }
     lf::a2a::v1::StreamResponse event;
     event.mutable_task()->set_id(std::string(kNativeId));
@@ -373,6 +377,33 @@ class NativeBackend final : public engine::CoroutineAgentExecutor {
 
  private:
   test::CoroutineReply<void> idle_;
+};
+
+class FiniteNativeBackend final : public NativeBackend, public engine::ReadyFiniteStreamProducer {
+ public:
+  explicit FiniteNativeBackend(bool fail = false) : fail_(fail) {}
+
+  std::optional<FiniteResult> TryProduceFiniteStream(const lf::a2a::v1::SendMessageRequest& /*request*/,
+                                                     const engine::RequestExecutionContext& /*context*/) override {
+    ++finite_calls;
+    if (fail_) {
+      return FiniteResult(core::Error::Validation(std::string(kNativeStreamFailure)));
+    }
+    return FiniteResult(NativeFiniteEvents());
+  }
+
+  asio::awaitable<core::Result<void>> SendStreamingMessage(
+      lf::a2a::v1::SendMessageRequest request, engine::RequestExecutionContext context,
+      std::shared_ptr<engine::AsyncServerStreamSession> stream) override {
+    ++stream_calls;
+    return NativeBackend::SendStreamingMessage(std::move(request), std::move(context), std::move(stream));
+  }
+
+  std::atomic_size_t finite_calls{0};
+  std::atomic_size_t stream_calls{0};
+
+ private:
+  const bool fail_;
 };
 
 std::string Post(std::string_view path, std::string_view body, bool close = true) {
@@ -615,9 +646,10 @@ TEST(EventHttpServer, NativeDiscoveryCompletesWithoutDispatchAdmission) {
   runtime.Join();
 }
 
-std::string PipelineNativeRequest(std::string_view request, EventHttpServerOptions options = {},
-                                  http_runtime::SocketWriteProbe probe = {}) {
-  engine::AsyncRuntime runtime(std::make_shared<NativeBackend>());
+std::string PipelineNativeRequest(
+    std::string_view request, EventHttpServerOptions options = {}, http_runtime::SocketWriteProbe probe = {},
+    std::shared_ptr<engine::CoroutineAgentExecutor> backend = std::make_shared<NativeBackend>()) {
+  engine::AsyncRuntime runtime(std::move(backend));
   options.max_pending_requests = 1;
   options.idle_timeout = kTimeout;
   auto handler = http_runtime::EventHttpHandlerFactory::Native(runtime.dispatcher(), {}, {});
@@ -639,13 +671,18 @@ struct ObservedResponse final {
   std::vector<std::size_t> write_sizes;
 };
 
-ObservedResponse ObservePipelinedWrites(std::string_view request, EventHttpServerOptions options = {}) {
+ObservedResponse ObservePipelinedWrites(
+    std::string_view request, EventHttpServerOptions options = {},
+    std::shared_ptr<engine::CoroutineAgentExecutor> backend = std::make_shared<NativeBackend>()) {
   ObservedResponse response;
-  response.bytes = PipelineNativeRequest(request, options, {.progress = [&](std::size_t size, std::size_t consumed) {
-                                           if (consumed == 0) {
-                                             response.write_sizes.push_back(size);
-                                           }
-                                         }});
+  response.bytes = PipelineNativeRequest(request, options,
+                                         {.progress =
+                                              [&](std::size_t size, std::size_t consumed) {
+                                                if (consumed == 0) {
+                                                  response.write_sizes.push_back(size);
+                                                }
+                                              }},
+                                         std::move(backend));
   return response;
 }
 
@@ -694,6 +731,49 @@ void ExpectPairedPipeline(std::string_view request) {
 TEST(EventHttpServer, ReadyFinitePairPreservesBothChunksAndPipelinedResponse) {
   ExpectPairedPipeline(Post(kRestStreamPath, kRestStreamBody, false));
   ExpectPairedPipeline(Post(kRpcPath, kRpcStreamBody, false));
+}
+
+constexpr std::size_t kCompletePipelineWrites = 2;
+
+void ExpectCompleteFiniteWrite(std::string_view request) {
+  const auto backend = std::make_shared<FiniteNativeBackend>();
+  const auto paired = ObservePipelinedWrites(request);
+  const auto finite = ObservePipelinedWrites(request, {}, backend);
+  ExpectOrderedPair(finite);
+  ASSERT_EQ(paired.write_sizes.size(), kPairedPipelineWrites);
+  ASSERT_EQ(finite.write_sizes.size(), kCompletePipelineWrites);
+  EXPECT_EQ(finite.write_sizes.front(), paired.write_sizes.front() + kFinalChunk.size());
+  EXPECT_EQ(finite.bytes, paired.bytes);
+  EXPECT_EQ(backend->finite_calls.load(), 1U);
+  EXPECT_EQ(backend->stream_calls.load(), 0U);
+}
+
+TEST(EventHttpServer, FiniteResultIncludesTerminatorAndReusesConnection) {
+  ExpectCompleteFiniteWrite(Post(kRestStreamPath, kRestStreamBody, false));
+  ExpectCompleteFiniteWrite(Post(kRpcPath, kRpcStreamBody, false));
+}
+
+TEST(EventHttpServer, FiniteResultFallsBackWhenOnlyTerminatorExceedsBudget) {
+  const auto request = Post(kRestStreamPath, kRestStreamBody, false);
+  const auto paired = ObservePipelinedWrites(request);
+  ASSERT_EQ(paired.write_sizes.size(), kPairedPipelineWrites);
+  const auto backend = std::make_shared<FiniteNativeBackend>();
+  const auto bounded = ObservePipelinedWrites(request, {.max_output_bytes = paired.write_sizes.front()}, backend);
+  EXPECT_EQ(bounded.bytes, paired.bytes);
+  EXPECT_EQ(bounded.write_sizes, paired.write_sizes);
+  EXPECT_EQ(backend->finite_calls.load(), 1U);
+  EXPECT_EQ(backend->stream_calls.load(), 0U);
+}
+
+TEST(EventHttpServer, FailedFiniteResultKeepsOrdinaryErrorResponse) {
+  const auto backend = std::make_shared<FiniteNativeBackend>(true);
+  const auto response = ObservePipelinedWrites(Post(kRestStreamPath, kRestStreamBody, false), {}, backend);
+  EXPECT_NE(response.bytes.find(kNativeStreamFailure), std::string::npos);
+  EXPECT_NE(response.bytes.find(kStatus), std::string::npos);
+  EXPECT_EQ(response.bytes.find(core::http::kTransferEncodingHeaderName), std::string::npos);
+  EXPECT_EQ(response.write_sizes.size(), kCompletePipelineWrites);
+  EXPECT_EQ(backend->finite_calls.load(), 1U);
+  EXPECT_EQ(backend->stream_calls.load(), 0U);
 }
 
 TEST(EventHttpServer, NativeEmptyStreamTerminatesOnceBeforePipelinedResponse) {
@@ -1409,6 +1489,14 @@ std::vector<lf::a2a::v1::StreamResponse> LargePair() {
   return events;
 }
 
+class LargeFiniteBackend final : public NativeBackend, public engine::ReadyFiniteStreamProducer {
+ public:
+  std::optional<FiniteResult> TryProduceFiniteStream(const lf::a2a::v1::SendMessageRequest& /*request*/,
+                                                     const engine::RequestExecutionContext& /*context*/) override {
+    return FiniteResult(LargePair());
+  }
+};
+
 class BackpressuredPairBackend final : public engine::CoroutineAgentExecutor {
  public:
   using StreamHandle = std::weak_ptr<engine::AsyncServerStreamSession>;
@@ -1487,6 +1575,67 @@ TEST(EventHttpServer, PeerResetReleasesPartiallyWrittenInitialPair) { ExpectPair
 
 TEST(EventHttpServer, ShutdownDrainsPartiallyWrittenInitialPair) {
   ExpectPairCleanup(ConcurrentClose::kListenerShutdown);
+}
+
+bool AwaitReleasedRequestSlot(http_runtime::EventHttpListener& listener, asio::io_context& io) {
+  const auto deadline = std::chrono::steady_clock::now() + kTimeout;
+  while (std::chrono::steady_clock::now() < deadline) {
+    Tcp::socket peer(io);
+    peer.connect({asio::ip::address_v4::loopback(), listener.port()});
+    asio::write(peer, asio::buffer(kAgentCardRequest));
+    if (ReadToEnd(peer).starts_with(kStatus)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void ExpectBackpressuredFiniteResult(ConcurrentClose close) {
+  engine::AsyncRuntime runtime(std::make_shared<LargeFiniteBackend>());
+  EventHttpServerOptions options;
+  options.max_pending_requests = 1;
+  options.max_output_bytes = kLargePairPayloadLimit;
+  options.max_sse_batch_payload_bytes = kLargePairPayloadLimit;
+  options.max_sse_batch_id_bytes = kLargePairIdBytes;
+  std::optional<std::promise<void>> partial(std::in_place);
+  auto partial_write = partial->get_future();
+  auto handler = http_runtime::EventHttpHandlerFactory::Native(runtime.dispatcher(), {}, {});
+  http_runtime::EventHttpListener listener(
+      {}, std::move(handler), options, {},
+      {.progress =
+           [&partial](std::size_t total, std::size_t transferred) {
+             if (partial.has_value() && total > 2U * kLargePairIdBytes && transferred > 0 && transferred < total) {
+               partial->set_value();
+               partial.reset();
+             }
+           },
+       .send_buffer_bytes = kSlowReceiveBytes});
+  ASSERT_TRUE(listener.Start().ok());
+  asio::io_context io;
+  Tcp::socket peer(io, Tcp::v4());
+  peer.set_option(asio::socket_base::receive_buffer_size(kSlowReceiveBytes));
+  peer.connect({asio::ip::address_v4::loopback(), listener.port()});
+  asio::write(peer, asio::buffer(Post(kRestStreamPath, kRestStreamBody, false)));
+  ASSERT_EQ(partial_write.wait_for(kTimeout), std::future_status::ready);
+
+  Tcp::socket competing(io);
+  competing.connect({asio::ip::address_v4::loopback(), listener.port()});
+  asio::write(competing, asio::buffer(kAgentCardRequest));
+  EXPECT_NE(ReadToEnd(competing).find(kOverload), std::string::npos);
+  StopBackpressuredPair(close, peer, listener, runtime);
+  if (close == ConcurrentClose::kPeerReset) {
+    EXPECT_TRUE(AwaitReleasedRequestSlot(listener, io));
+  }
+  listener.Shutdown();
+  listener.Join();
+}
+
+TEST(EventHttpServer, FiniteResultRetainsSlotUntilPartialWriteDisconnects) {
+  ExpectBackpressuredFiniteResult(ConcurrentClose::kPeerReset);
+}
+
+TEST(EventHttpServer, FiniteResultDrainsPartialWriteOnShutdown) {
+  ExpectBackpressuredFiniteResult(ConcurrentClose::kListenerShutdown);
 }
 
 constexpr std::string_view kMalformedRequest = "POST / HTTP/1.1\r\nContent-Length: -1\r\n\r\n";

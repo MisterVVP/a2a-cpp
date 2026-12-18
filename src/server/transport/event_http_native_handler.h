@@ -26,6 +26,11 @@ class NativeHttpStream : public HttpEventStream {
   virtual boost::asio::awaitable<core::Result<void>> Start(HttpServerResponse response, std::string first_event) = 0;
   virtual engine::InitialStreamPair::PendingWrite TryStartPair(const HttpServerResponse& response,
                                                                std::string_view first, std::string_view second) = 0;
+  [[nodiscard]] virtual bool StageFinitePair(const HttpServerResponse& /*response*/, std::string_view /*first*/,
+                                             std::string_view /*second*/) {
+    return false;
+  }
+  virtual void FinishFinitePair() { Abort(); }
   virtual void Finish(std::string error_event) = 0;
   virtual void FinishEmpty(HttpServerResponse response) = 0;
   virtual void Abort() = 0;

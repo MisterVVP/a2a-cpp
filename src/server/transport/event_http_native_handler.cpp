@@ -591,22 +591,20 @@ class DirectStream final : public engine::InitialStreamPair {
 
   PendingWrite TryWriteInitialPair(const lf::a2a::v1::StreamResponse& first,
                                    const lf::a2a::v1::StreamResponse& second) override {
-    const auto limits = stream_->BatchLimits();
-    if (started_ || !head_.ok() || limits.payload_bytes == 0 || !IsCompactStatusEvent(first, limits.id_bytes) ||
-        !IsCompactStatusEvent(second, limits.id_bytes)) {
+    auto frames = EncodeInitialPair(first, second);
+    if (!frames.has_value()) {
       return {};
     }
-    auto first_frame = encode_(first);
-    if (!first_frame.ok() || first_frame.value().size() >= limits.payload_bytes) {
-      return {};
-    }
-    auto second_frame = encode_(second);
-    if (!second_frame.ok() || second_frame.value().size() > limits.payload_bytes - first_frame.value().size()) {
-      return {};
-    }
-    auto write = stream_->TryStartPair(head_.value(), first_frame.value(), second_frame.value());
+    auto write = stream_->TryStartPair(head_.value(), frames->first, frames->second);
     started_ = write.has_value();
     return write;
+  }
+
+  [[nodiscard]] bool StageFinitePair(const lf::a2a::v1::StreamResponse& first,
+                                     const lf::a2a::v1::StreamResponse& second) override {
+    auto frames = EncodeInitialPair(first, second);
+    finite_pair_ = frames.has_value() && stream_->StageFinitePair(head_.value(), frames->first, frames->second);
+    return finite_pair_;
   }
 
   void Complete(DispatchResult result) {
@@ -619,7 +617,9 @@ class DirectStream final : public engine::InitialStreamPair {
       return;
     }
     try {
-      if (!started_) {
+      if (finite_pair_) {
+        stream_->FinishFinitePair();
+      } else if (!started_) {
         stream_->FinishEmpty(std::move(head_.value()));
       } else if (result.ok()) {
         stream_->Finish({});
@@ -642,6 +642,24 @@ class DirectStream final : public engine::InitialStreamPair {
   }
 
  private:
+  std::optional<std::pair<std::string, std::string>> EncodeInitialPair(const lf::a2a::v1::StreamResponse& first,
+                                                                       const lf::a2a::v1::StreamResponse& second) {
+    const auto limits = stream_->BatchLimits();
+    if (started_ || !head_.ok() || limits.payload_bytes == 0 || !IsCompactStatusEvent(first, limits.id_bytes) ||
+        !IsCompactStatusEvent(second, limits.id_bytes)) {
+      return {};
+    }
+    auto first_frame = encode_(first);
+    if (!first_frame.ok() || first_frame.value().size() >= limits.payload_bytes) {
+      return {};
+    }
+    auto second_frame = encode_(second);
+    if (!second_frame.ok() || second_frame.value().size() > limits.payload_bytes - first_frame.value().size()) {
+      return {};
+    }
+    return std::pair(std::move(first_frame.value()), std::move(second_frame.value()));
+  }
+
   asio::awaitable<core::Result<void>> WriteFrame(std::string bytes) {
     if (started_) {
       return stream_->Write(std::move(bytes));
@@ -660,6 +678,7 @@ class DirectStream final : public engine::InitialStreamPair {
   decltype(PreparedDispatch<HttpServerResponse>::encode_error) encode_error_;
   std::shared_ptr<NativeHttpStream> stream_;
   bool started_ = false;
+  bool finite_pair_ = false;
 };
 
 }  // namespace
