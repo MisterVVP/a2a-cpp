@@ -812,8 +812,12 @@ bool NativeConnectionStream::StageFinitePair(const HttpServerResponse& response,
 }
 
 void NativeConnectionStream::FinishFinitePair() {
+  if (!finite_pair_.has_value()) {
+    Abort();
+    return;
+  }
   connection_->PostTerminalResponse(execution_, {},
-                                    {.bytes = std::move(finite_pair_.value()), .close = close_, .preceding_chunk = {}});
+                                    {.bytes = std::move(*finite_pair_), .close = close_, .preceding_chunk = {}});
 }
 
 std::optional<std::string> NativeConnectionStream::FramePair(const HttpServerResponse& response, std::string_view first,
