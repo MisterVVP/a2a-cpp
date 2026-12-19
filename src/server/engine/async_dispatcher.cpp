@@ -23,6 +23,7 @@
 
 #include "a2a/server/required_extensions_validator.h"
 #include "server/engine/dispatch_pipeline.h"
+#include "server/engine/initial_stream_pair.h"
 
 namespace a2a::server::engine {
 namespace {
@@ -93,6 +94,9 @@ class CheckedStream final : public AsyncServerStreamSession {
         source_(std::move(source)),
         security_(std::move(security)),
         admission_(std::move(admission)),
+        initial_pair_(request.operation == DispatcherOperation::kSendStreamingMessage && !security_
+                          ? dynamic_cast<InitialStreamPair*>(sink_.get())
+                          : nullptr),
         context_(security_ != nullptr ? context : RequestContext{}) {
     if (const auto* get = std::get_if<lf::a2a::v1::GetTaskRequest>(&request.payload)) {
       task_id_ = get->id();
@@ -122,6 +126,14 @@ class CheckedStream final : public AsyncServerStreamSession {
       co_return Reject(core::Error::Validation(kConcurrentWrite));
     }
     const Reservation reservation{.writing = writing_};
+    if (events.size() == 2 && CanPair()) {
+      if (auto ready = CheckWrite(); !ready.ok()) {
+        co_return ready;
+      }
+      if (auto write = initial_pair_->TryWriteInitialPair(events.front(), events.back())) {
+        co_return MarkWrite(co_await std::move(*write));
+      }
+    }
     for (auto event = events.begin(); event != events.end(); ++event) {
       if (auto ready = CheckEvent(*event); !ready.ok()) {
         co_return ready;
@@ -138,6 +150,16 @@ class CheckedStream final : public AsyncServerStreamSession {
     }
     co_return core::Result<void>{};
   }
+  [[nodiscard]] bool CanPair() const {
+    return !wrote_event_ && initial_pair_ != nullptr && admission_->active.load(std::memory_order_relaxed) == 1 &&
+           !source_->Context().Deadline().has_value();
+  }
+
+  [[nodiscard]] bool StageFinitePair(const std::vector<lf::a2a::v1::StreamResponse>& events) {
+    return events.size() == 2 && CanPair() && source_->Context().Outcome() == RequestOutcome::kPending &&
+           initial_pair_->StageFinitePair(events.front(), events.back());
+  }
+
   std::optional<core::Error> Failure() {
     std::lock_guard lock(mutex_);
     return failure_;
@@ -192,6 +214,7 @@ class CheckedStream final : public AsyncServerStreamSession {
   const std::shared_ptr<RequestExecution> source_;
   const std::shared_ptr<const DispatchSecurity> security_;
   const std::shared_ptr<const AdmissionCounts> admission_;
+  InitialStreamPair* const initial_pair_;
   const RequestContext context_;
   std::string task_id_;
   std::atomic_bool writing_ = false;
@@ -315,6 +338,27 @@ struct AsyncDispatcher::State final {
       call->Finish(std::move(response));
     }
 
+    static boost::asio::awaitable<core::Result<void>> StreamResult(core::Result<void> result) { co_return result; }
+
+    static boost::asio::awaitable<core::Result<void>> RunSendStream(CoroutineAgentExecutor& application,
+                                                                    const lf::a2a::v1::SendMessageRequest& request,
+                                                                    const RequestExecutionContext& view,
+                                                                    const std::shared_ptr<CheckedStream>& stream) {
+      auto* producer = stream->CanPair() ? dynamic_cast<ReadyFiniteStreamProducer*>(&application) : nullptr;
+      if (producer != nullptr) {
+        if (auto result = producer->TryProduceFiniteStream(request, view)) {
+          if (!result->ok()) {
+            return StreamResult(result->error());
+          }
+          if (stream->StageFinitePair(result->value())) {
+            return StreamResult({});
+          }
+          return stream->WriteBatch(std::move(result->value()));
+        }
+      }
+      return application.SendStreamingMessage(request, view, stream);
+    }
+
     boost::asio::awaitable<core::Result<DispatchResponse>> RunStream(CoroutineAgentExecutor& application,
                                                                      RequestExecutionContext view) {
       auto checked =
@@ -324,7 +368,7 @@ struct AsyncDispatcher::State final {
         result = co_await RoutePayload<lf::a2a::v1::SendMessageRequest>(
             request, core::protocol_error_messages::kDispatchPayloadTypeMismatchForSendStreamingMessage.data(),
             CoroutineDispatchResult{}, [&](const auto& payload) {
-              return CoroutineDispatchResult{}(application.SendStreamingMessage(payload, view, checked));
+              return CoroutineDispatchResult{}(RunSendStream(application, payload, view, checked));
             });
       } else {
         result = co_await RoutePayload<lf::a2a::v1::GetTaskRequest>(
