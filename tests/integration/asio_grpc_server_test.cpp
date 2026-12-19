@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <barrier>
 #include <chrono>
 #include <exception>
@@ -27,6 +28,36 @@ using namespace a2a::test;
 constexpr auto kCoroutineDeadline = std::chrono::seconds(1);
 constexpr auto kRaceParticipants = 2;
 constexpr auto kRequestIdHeader = "x-request-id";
+constexpr std::size_t kQueuedRequests = 32;
+constexpr std::size_t kSingleWorker = 1;
+constexpr std::size_t kTunedGrpcWorkers = 6;
+
+struct AdmissionProbe final {
+  void Observe(const ::grpc::Status& status) {
+    if (status.error_code() == ::grpc::StatusCode::UNAVAILABLE && !observed.test_and_set()) {
+      rejected.set_value();
+    }
+  }
+  std::promise<void> rejected;
+  std::atomic_flag observed;
+};
+
+class FirstDispatchGate final : public ServerInterceptor {
+ public:
+  a2a::core::Result<void> BeforeDispatch([[maybe_unused]] const DispatchRequest& request,
+                                         [[maybe_unused]] RequestContext& context) override {
+    if (!entered_.test_and_set()) {
+      started.set_value();
+      release.get_future().wait();
+    }
+    return {};
+  }
+  std::promise<void> started;
+  std::promise<void> release;
+
+ private:
+  std::atomic_flag entered_;
+};
 
 struct GrpcReply final {
   ::grpc::ClientContext context;
@@ -39,9 +70,10 @@ struct GrpcReply final {
 class AsioGrpcServer final {
  public:
   explicit AsioGrpcServer(CoroutineBehavior behavior = CoroutineBehavior::kImmediate,
-                          ServerBindingsOptions options = {})
+                          ServerBindingsOptions options = {}, AsyncDispatcherOptions execution = {},
+                          AsyncRuntimeOptions runtime = {})
       : application(std::make_shared<CoroutineBackend>(behavior)),
-        runtime_(application),
+        runtime_(application, std::move(execution), runtime),
         service_(runtime_.dispatcher(), lf::a2a::v1::AgentCard{}, std::move(options)) {
     ::grpc::ServerBuilder builder;
     builder.AddListeningPort(kLoopbackBind, ::grpc::InsecureServerCredentials(), &port_);
@@ -67,7 +99,8 @@ class AsioGrpcServer final {
   [[nodiscard]] bool Ready() const { return server_ != nullptr && port_ != 0; }
   void Shutdown() { service_.Shutdown(); }
   auto Route(const HttpServerRequest& request) const { return service_.http_mux().RouteRequest(request); }
-  std::shared_ptr<GrpcReply> GetTask(bool deadline = false, std::string_view extensions = {}) {
+  std::shared_ptr<GrpcReply> GetTask(bool deadline = false, std::string_view extensions = {},
+                                     std::shared_ptr<AdmissionProbe> admission = nullptr) {
     const auto reply = std::make_shared<GrpcReply>();
     reply->request.set_id(kCoroutineTaskId);
     reply->context.AddMetadata(kRequestIdHeader, kCoroutineRequestId);
@@ -81,7 +114,12 @@ class AsioGrpcServer final {
       reply->context.set_deadline(std::chrono::system_clock::now() + kCoroutineDeadline);
     }
     client_.GetTask(*stub_, reply->context, reply->request, reply->response,
-                    [reply](auto status) { reply->completion.set_value(std::move(status)); });
+                    [reply, admission = std::move(admission)](auto status) {
+                      if (admission != nullptr) {
+                        admission->Observe(status);
+                      }
+                      reply->completion.set_value(std::move(status));
+                    });
     return reply;
   }
   static ::grpc::Status Receive(const std::shared_ptr<GrpcReply>& reply) {
@@ -103,10 +141,13 @@ class AsioGrpcServer final {
   UnaryGrpcClient client_;
 };
 
-void ExpectSuccessfulReply(const std::shared_ptr<GrpcReply>& reply) {
-  const auto status = AsioGrpcServer::Receive(reply);
+void ExpectSuccessfulReply(const ::grpc::Status& status, const GrpcReply& reply) {
   EXPECT_TRUE(status.ok()) << status.error_message();
-  EXPECT_EQ(reply->response.id(), kCoroutineTaskId);
+  EXPECT_EQ(reply.response.id(), kCoroutineTaskId);
+}
+
+void ExpectSuccessfulReply(const std::shared_ptr<GrpcReply>& reply) {
+  ExpectSuccessfulReply(AsioGrpcServer::Receive(reply), *reply);
 }
 
 void ExpectRouteStatus(const AsioGrpcServer& server, std::string_view path, int expected_status) {
@@ -181,8 +222,16 @@ TEST(AsioGrpcServer, ShutdownCancelsAsioWait) {
   EXPECT_TRUE(server.application->WaitFinished());
 }
 
-TEST(AsioGrpcServer, ConcurrentSuspendedRequestsShareFixedAsioWorkers) {
-  AsioGrpcServer server(CoroutineBehavior::kWait);
+class AsioGrpcWorkerCount : public testing::TestWithParam<std::size_t> {};
+
+ServerBindingsOptions BatchedGetTaskOptions() {
+  ServerBindingsOptions options;
+  options.grpc.batch_get_task_dispatch = true;
+  return options;
+}
+
+TEST_P(AsioGrpcWorkerCount, ConcurrentSuspendedRequestsShareFixedAsioWorkers) {
+  AsioGrpcServer server(CoroutineBehavior::kWait, BatchedGetTaskOptions(), {}, {.threads = GetParam()});
   ASSERT_TRUE(server.Ready());
   std::vector<std::shared_ptr<GrpcReply>> replies;
   replies.reserve(kCoroutineRequests);
@@ -196,8 +245,47 @@ TEST(AsioGrpcServer, ConcurrentSuspendedRequestsShareFixedAsioWorkers) {
     ExpectSuccessfulReply(reply);
   }
 }
-TEST(AsioGrpcServer, ConcurrentCompletionAndCancellationKeepFramesAlive) {
-  AsioGrpcServer server(CoroutineBehavior::kWait);
+void ExpectQueuedReplies(const std::vector<std::shared_ptr<GrpcReply>>& replies) {
+  std::size_t rejections = 0;
+  for (const auto& reply : replies) {
+    const auto status = AsioGrpcServer::Receive(reply);
+    if (status.error_code() == ::grpc::StatusCode::UNAVAILABLE) {
+      ++rejections;
+    } else {
+      ExpectSuccessfulReply(status, *reply);
+    }
+  }
+  EXPECT_EQ(rejections, 1);
+}
+
+TEST(AsioGrpcServer, QueuedGetTasksRespectAdmissionAndDrainAfterCancellation) {
+  auto gate = std::make_shared<FirstDispatchGate>();
+  auto entered = gate->started.get_future();
+  AsyncDispatcherOptions execution;
+  execution.max_in_flight = kQueuedRequests;
+  execution.interceptors.push_back(gate);
+  AsioGrpcServer server(CoroutineBehavior::kImmediate, BatchedGetTaskOptions(), std::move(execution),
+                        {.threads = kSingleWorker});
+  ASSERT_TRUE(server.Ready());
+  const auto first = server.GetTask();
+  EXPECT_EQ(entered.wait_for(kCoroutineWait), std::future_status::ready);
+  auto admission = std::make_shared<AdmissionProbe>();
+  auto rejected = admission->rejected.get_future();
+  std::vector<std::shared_ptr<GrpcReply>> replies;
+  replies.reserve(kQueuedRequests);
+  for (std::size_t index = 0; index < kQueuedRequests; ++index) {
+    replies.push_back(server.GetTask(false, {}, admission));
+  }
+  EXPECT_EQ(rejected.wait_for(kCoroutineWait), std::future_status::ready);
+  first->context.TryCancel();
+  EXPECT_EQ(AsioGrpcServer::Receive(first).error_code(), ::grpc::StatusCode::CANCELLED);
+  gate->release.set_value();
+
+  ExpectQueuedReplies(replies);
+  ExpectSuccessfulReply(server.GetTask());
+}
+TEST_P(AsioGrpcWorkerCount, ConcurrentCompletionAndCancellationKeepFramesAlive) {
+  AsioGrpcServer server(CoroutineBehavior::kWait, BatchedGetTaskOptions(), {}, {.threads = GetParam()});
   ASSERT_TRUE(server.Ready());
   std::vector<std::shared_ptr<GrpcReply>> replies;
   replies.reserve(kCoroutineRequests);
@@ -221,4 +309,6 @@ TEST(AsioGrpcServer, ConcurrentCompletionAndCancellationKeepFramesAlive) {
   }
   EXPECT_TRUE(server.application->WaitFinished(kCoroutineRequests));
 }
+INSTANTIATE_TEST_SUITE_P(DefaultAndTuned, AsioGrpcWorkerCount,
+                         testing::Values(AsyncRuntimeOptions::kDefaultThreads, kTunedGrpcWorkers));
 }  // namespace

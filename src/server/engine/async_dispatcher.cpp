@@ -3,6 +3,7 @@
 
 #include "a2a/server/engine/async_dispatcher.h"
 
+#include <array>
 #include <atomic>
 #include <boost/asio/bind_cancellation_slot.hpp>
 #include <boost/asio/cancellation_signal.hpp>
@@ -19,6 +20,7 @@
 #include <stop_token>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "a2a/server/required_extensions_validator.h"
@@ -35,6 +37,7 @@ constexpr auto kMissingCompletion = "Transport completion is required";
 constexpr auto kClientCancelled = "Request cancelled by client";
 constexpr auto kDeadlineExceeded = "Request deadline exceeded";
 constexpr auto kServerShutdown = "Request cancelled by server shutdown";
+constexpr std::size_t kMaxStartBatch = 16;
 
 core::Error CancellationError(RequestOutcome outcome) {
   switch (outcome) {
@@ -255,11 +258,21 @@ class AdmissionReservation final : private core::NonCopyableOrMovable {
 
 struct AsyncDispatcher::State final {
   struct Call;
+  struct QueuedCancellation final {
+    std::shared_ptr<RequestExecution> execution;
+    RequestCancellationReason reason;
+
+    void operator()() const { (void)execution->Cancel(reason); }
+  };
+  using QueuedWork = std::variant<std::shared_ptr<Call>, QueuedCancellation>;
   struct Lane final {
     explicit Lane(boost::asio::any_io_executor worker) : worker(std::move(worker)) {}
     boost::asio::any_io_executor worker;
     std::mutex mutex;
     std::unordered_map<Call*, std::shared_ptr<Call>> calls;
+    std::mutex work_mutex;
+    std::deque<QueuedWork> queued_work;
+    bool drain_scheduled = false;
   };
   struct Call final {
     struct NotifyStop final {
@@ -490,6 +503,42 @@ struct AsyncDispatcher::State final {
     call->ObserveShutdown(true);
   }
 
+  static void QueueStart(const std::shared_ptr<State>& state, const std::shared_ptr<Call>& call) {
+    auto& lane = call->lane;
+    std::lock_guard lock(lane.work_mutex);
+    if (!lane.drain_scheduled) {
+      boost::asio::post(lane.worker, [state, &lane] { DrainWork(state, lane); });
+      lane.drain_scheduled = true;
+    }
+    lane.queued_work.emplace_back(call);
+  }
+
+  static void DrainWork(const std::shared_ptr<State>& state, Lane& lane) {
+    std::array<QueuedWork, kMaxStartBatch> batch;
+    std::size_t size = 0;
+    bool more = false;
+    {
+      std::lock_guard lock(lane.work_mutex);
+      while (size < batch.size() && !lane.queued_work.empty()) {
+        batch[size++] = std::move(lane.queued_work.front());
+        lane.queued_work.pop_front();
+      }
+      more = !lane.queued_work.empty();
+      lane.drain_scheduled = more;
+    }
+    for (std::size_t index = 0; index < size; ++index) {
+      auto& work = batch[index];
+      if (const auto* call = std::get_if<std::shared_ptr<Call>>(&work)) {
+        Start(*call, state);
+      } else {
+        std::get<QueuedCancellation>(work)();
+      }
+    }
+    if (more) {
+      boost::asio::post(lane.worker, [state, &lane] { DrainWork(state, lane); });
+    }
+  }
+
   void Shutdown() {
     std::vector<std::shared_ptr<Call>> active;
     if (closed.exchange(true)) {
@@ -554,8 +603,17 @@ std::pair<boost::asio::any_io_executor, std::optional<std::size_t>> AsyncDispatc
 
 void AsyncDispatcher::Cancel(std::shared_ptr<RequestExecution> execution, RequestCancellationReason reason) {
   if (execution != nullptr) {
-    const auto& worker = state_->lanes[execution->Lane() % state_->lanes.size()].worker;
-    boost::asio::post(worker, [execution = std::move(execution), reason] { (void)execution->Cancel(reason); });
+    auto& lane = state_->lanes[execution->Lane() % state_->lanes.size()];
+    State::QueuedCancellation cancel{.execution = std::move(execution), .reason = reason};
+    std::unique_lock lock(lane.work_mutex, std::defer_lock);
+    if (state_->worker_affine) {
+      lock.lock();
+      if (lane.drain_scheduled) {
+        lane.queued_work.emplace_back(std::move(cancel));
+        return;
+      }
+    }
+    boost::asio::post(lane.worker, std::move(cancel));
   }
 }
 
@@ -579,7 +637,7 @@ core::Result<std::shared_ptr<RequestExecution>> AsyncDispatcher::DispatchImpl(
     DispatchRequest request, RequestContext metadata, TransportCompletion completion,
     std::optional<RequestExecution::Clock::time_point> deadline, std::shared_ptr<AsyncServerStreamSession> stream,
     std::optional<std::size_t> ingress_lane,
-    const std::function<void(const std::shared_ptr<RequestExecution>&)>& admitted) {
+    const std::function<void(const std::shared_ptr<RequestExecution>&)>& admitted, StartScheduling scheduling) {
   if (!completion) {
     return core::Error::Validation(kMissingCompletion);
   }
@@ -603,11 +661,12 @@ core::Result<std::shared_ptr<RequestExecution>> AsyncDispatcher::DispatchImpl(
   if (admitted) {
     admitted(call->source);
   }
-  auto start = [state, call] { State::Start(call, state); };
   if (ingress_lane) {
-    start();
+    State::Start(call, state);
+  } else if (scheduling == StartScheduling::kBatched && state->worker_affine) {
+    State::QueueStart(state, call);
   } else {
-    boost::asio::post(call->worker, std::move(start));
+    boost::asio::post(call->worker, [state, call] { State::Start(call, state); });
   }
   return call->source;
 }
