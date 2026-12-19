@@ -33,19 +33,11 @@ See [consumer setup](build/consumers.md) and [listener limits](server/event-http
 The release also fixes a completion-timer stall after deadline expiry on some
 standard-library configurations.
 
-### Measured server trade-offs
+### Server resource trade-offs
 
-At 2,048 concurrent gRPC subscriptions, the December 13 release CI measured
-20 peak server threads with the coroutine server and 2,057 with the synchronous
-server. On a Ryzen 9 5900X with six physical cores per side, both modes averaged
-about 2,042 established gRPC subscriptions. First-event p99 fell from 5.17 ms
-to 0.86 ms and peak server threads fell from 2,068 to 31 with coroutines.
-
-At the same offered concurrency on that host, finite HTTP+JSON and JSON-RPC
-streams had lower completion p99 with coroutines and higher throughput with
-the synchronous server. The [performance report](performance/reports.md#v060-sync-and-async-server-measurements)
-gives the workload results, measurement limits, and benchmark-specific
-capacity settings.
+Coroutine servers suspend pending gRPC subscriptions on a bounded worker pool.
+Use [the scalability profile](performance/workloads.md#optional-server-scalability-profile)
+to compare thread use, throughput and tail latency for your workload.
 
 ### Migration and breaking changes
 
