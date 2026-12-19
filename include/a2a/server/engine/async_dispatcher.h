@@ -85,11 +85,13 @@ class AsyncDispatcher final : private core::NonCopyableOrMovable {
   void EnableWorkerLanes(std::vector<boost::asio::any_io_executor> workers);
   [[nodiscard]] std::pair<boost::asio::any_io_executor, std::optional<std::size_t>> NativeHttpLane() const;
 
+  enum class StartScheduling { kPerCall, kBatched };
   [[nodiscard]] core::Result<std::shared_ptr<RequestExecution>> DispatchImpl(
       DispatchRequest request, RequestContext metadata, TransportCompletion completion,
       std::optional<RequestExecution::Clock::time_point> deadline, std::shared_ptr<AsyncServerStreamSession> stream,
       std::optional<std::size_t> ingress_lane = {},
-      const std::function<void(const std::shared_ptr<RequestExecution>&)>& admitted = {});
+      const std::function<void(const std::shared_ptr<RequestExecution>&)>& admitted = {},
+      StartScheduling scheduling = StartScheduling::kPerCall);
   struct State;
   std::shared_ptr<State> state_;
 };

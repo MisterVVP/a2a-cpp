@@ -88,6 +88,17 @@ application coroutines, and response finalization run on the caller's Asio runti
 Pending application I/O suspends without occupying an event-loop worker. gRPC owns its own
 callback/event-engine threads; the SDK does not create a worker for each RPC.
 
+For gRPC servers using `AsyncRuntime`, set
+`GrpcServerTransportOptions::batch_get_task_dispatch` to let GetTask requests
+share a bounded scheduler submission on each worker. This option defaults to
+false and applies to the coroutine gRPC transport. The read-only gRPC example
+enables it and configures six dispatcher workers. The benefit depends on how
+often GetTask can complete immediately. Use `AsyncRuntimeOptions::threads` to
+size the pool for your application, and use the
+[scalability profile](../performance/workloads.md#optional-server-scalability-profile)
+to compare throughput, tail latency, and thread use on your deployment host.
+Set `A2A_PERF_BATCH_GET_TASK=1` to enable the option in the performance SUT.
+
 Stop callbacks must still be short and non-throwing. Application code or a hook that blocks delays other work on the Asio pool. Synchronous security
 stores and card providers retain their existing contracts on those workers;
 this is not asynchronous database or outbound-client I/O.
