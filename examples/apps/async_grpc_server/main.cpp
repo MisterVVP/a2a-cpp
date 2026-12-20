@@ -10,6 +10,7 @@
 #include <grpcpp/server_builder.h>
 
 #include <chrono>
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <utility>
@@ -31,6 +32,7 @@ constexpr auto kStartFailed = "Could not start async gRPC server\n";
 constexpr auto kListening = "Async unary/streaming gRPC service on 127.0.0.1:50051; press Enter to stop\n";
 constexpr auto kCancelled = "Application observed cancellation";
 constexpr auto kTimeout = std::chrono::seconds(5);
+constexpr std::size_t kDispatcherThreads = 6;
 
 // A read-only coroutine application. Real backends co_await their I/O here.
 class ReadOnlyExecutor final : public CoroutineAgentExecutor {
@@ -96,8 +98,10 @@ bool Smoke(int port) {
 
 int main(int argc, char** argv) try {
   const bool smoke = argc > 1 && std::string_view(argv[1]) == kSmokeArgument;
-  AsyncRuntime runtime(std::make_shared<ReadOnlyExecutor>());
-  ServerBindings bindings(runtime.dispatcher(), {});
+  AsyncRuntime runtime(std::make_shared<ReadOnlyExecutor>(), {}, {.threads = kDispatcherThreads});
+  ServerBindingsOptions options;
+  options.grpc.batch_get_task_dispatch = true;
+  ServerBindings bindings(runtime.dispatcher(), {}, std::move(options));
   ::grpc::ServerBuilder builder;
   int port = 0;
   builder.AddListeningPort(smoke ? kSmokeBind : kBind, ::grpc::InsecureServerCredentials(), &port);
