@@ -1,0 +1,48 @@
+{
+  "server": {
+    "pid": 3268,
+    "affinity": [
+      1
+    ],
+    "args": [
+      "/workspace/gettask/build/tests/performance_sut",
+      "127.0.0.1:29392"
+    ]
+  },
+  "client": {
+    "pid": 3286,
+    "affinity": [
+      0,
+      2
+    ],
+    "args": [
+      "/workspace/gettask/build/tests/a2a_wire_performance_driver",
+      "--transport",
+      "grpc",
+      "--store-backend",
+      "inmemory",
+      "--host",
+      "127.0.0.1",
+      "--port",
+      "29392",
+      "--requests",
+      "0",
+      "--concurrency",
+      "2048",
+      "--warmup-seconds",
+      "1.0",
+      "--duration-seconds",
+      "15.0",
+      "--client-mode",
+      "scalability",
+      "--stream-hold-ms",
+      "5000",
+      "--scenarios",
+      "GetTask_ExistingTask",
+      "--client-shard-size",
+      "64",
+      "--client-coordinators",
+      "2"
+    ]
+  }
+}

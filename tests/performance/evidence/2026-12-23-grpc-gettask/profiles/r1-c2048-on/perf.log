@@ -1,0 +1,2 @@
+[ perf record: Woken up 46 times to write data ]
+[ perf record: Captured and wrote 11.657 MB /workspace/gettask/raw/profile/r1-c2048-on/perf.data (1361 samples) ]

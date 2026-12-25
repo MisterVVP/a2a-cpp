@@ -1,0 +1,5 @@
+WARNING: Ignored open failure for pid 12299
+WARNING: Ignored open failure for pid 12315
+WARNING: Ignored open failure for pid 12325
+[ perf record: Woken up 485295 times to write data ]
+[ perf record: Captured and wrote 10.183 MB /workspace/gettask/raw/profile/r2-c2048-sync/perf.data (760 samples) ]

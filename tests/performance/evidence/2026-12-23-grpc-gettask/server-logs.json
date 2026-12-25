@@ -1,0 +1,229 @@
+{
+  "baseline/r1-c1024-off": [
+    "A2A_PERFORMANCE_MODE server=async executor=native_coroutine",
+    "A2A_PERFORMANCE_TOPOLOGY ingress=shared dispatcher_threads=2 http_application_threads=4 http_network_threads=1 http_pending_limit=4096",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=129173 warmup=12044"
+  ],
+  "baseline/r1-c1024-on": [
+    "A2A_PERFORMANCE_MODE server=async executor=native_coroutine",
+    "A2A_PERFORMANCE_TOPOLOGY ingress=shared dispatcher_threads=2 http_application_threads=4 http_network_threads=1 http_pending_limit=4096",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=155383 warmup=11298"
+  ],
+  "baseline/r1-c1024-sync": [
+    "A2A_PERFORMANCE_MODE server=sync executor=synchronous",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=186779 warmup=10061"
+  ],
+  "baseline/r1-c2048-off": [
+    "A2A_PERFORMANCE_MODE server=async executor=native_coroutine",
+    "A2A_PERFORMANCE_TOPOLOGY ingress=shared dispatcher_threads=2 http_application_threads=4 http_network_threads=1 http_pending_limit=4096",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=130232 warmup=13292"
+  ],
+  "baseline/r1-c2048-on": [
+    "A2A_PERFORMANCE_MODE server=async executor=native_coroutine",
+    "A2A_PERFORMANCE_TOPOLOGY ingress=shared dispatcher_threads=2 http_application_threads=4 http_network_threads=1 http_pending_limit=4096",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=157702 warmup=15762"
+  ],
+  "baseline/r1-c2048-sync": [
+    "A2A_PERFORMANCE_MODE server=sync executor=synchronous",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=189457 warmup=12032"
+  ],
+  "baseline/r2-c1024-off": [
+    "A2A_PERFORMANCE_MODE server=async executor=native_coroutine",
+    "A2A_PERFORMANCE_TOPOLOGY ingress=shared dispatcher_threads=2 http_application_threads=4 http_network_threads=1 http_pending_limit=4096",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=149697 warmup=15531"
+  ],
+  "baseline/r2-c1024-on": [
+    "A2A_PERFORMANCE_MODE server=async executor=native_coroutine",
+    "A2A_PERFORMANCE_TOPOLOGY ingress=shared dispatcher_threads=2 http_application_threads=4 http_network_threads=1 http_pending_limit=4096",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=159566 warmup=14293"
+  ],
+  "baseline/r2-c1024-sync": [
+    "A2A_PERFORMANCE_MODE server=sync executor=synchronous",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=201543 warmup=12008"
+  ],
+  "baseline/r2-c2048-off": [
+    "A2A_PERFORMANCE_MODE server=async executor=native_coroutine",
+    "A2A_PERFORMANCE_TOPOLOGY ingress=shared dispatcher_threads=2 http_application_threads=4 http_network_threads=1 http_pending_limit=4096",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=138371 warmup=15595"
+  ],
+  "baseline/r2-c2048-on": [
+    "A2A_PERFORMANCE_MODE server=async executor=native_coroutine",
+    "A2A_PERFORMANCE_TOPOLOGY ingress=shared dispatcher_threads=2 http_application_threads=4 http_network_threads=1 http_pending_limit=4096",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=163384 warmup=12833"
+  ],
+  "baseline/r2-c2048-sync": [
+    "A2A_PERFORMANCE_MODE server=sync executor=synchronous",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=201541 warmup=14403"
+  ],
+  "baseline/r3-c1024-off": [
+    "A2A_PERFORMANCE_MODE server=async executor=native_coroutine",
+    "A2A_PERFORMANCE_TOPOLOGY ingress=shared dispatcher_threads=2 http_application_threads=4 http_network_threads=1 http_pending_limit=4096",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=150298 warmup=11309"
+  ],
+  "baseline/r3-c1024-on": [
+    "A2A_PERFORMANCE_MODE server=async executor=native_coroutine",
+    "A2A_PERFORMANCE_TOPOLOGY ingress=shared dispatcher_threads=2 http_application_threads=4 http_network_threads=1 http_pending_limit=4096",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=169051 warmup=14233"
+  ],
+  "baseline/r3-c1024-sync": [
+    "A2A_PERFORMANCE_MODE server=sync executor=synchronous",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=213400 warmup=12631"
+  ],
+  "baseline/r3-c2048-off": [
+    "A2A_PERFORMANCE_MODE server=async executor=native_coroutine",
+    "A2A_PERFORMANCE_TOPOLOGY ingress=shared dispatcher_threads=2 http_application_threads=4 http_network_threads=1 http_pending_limit=4096",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=136398 warmup=13171"
+  ],
+  "baseline/r3-c2048-on": [
+    "A2A_PERFORMANCE_MODE server=async executor=native_coroutine",
+    "A2A_PERFORMANCE_TOPOLOGY ingress=shared dispatcher_threads=2 http_application_threads=4 http_network_threads=1 http_pending_limit=4096",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=148839 warmup=14629"
+  ],
+  "baseline/r3-c2048-sync": [
+    "A2A_PERFORMANCE_MODE server=sync executor=synchronous",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=184761 warmup=14026"
+  ],
+  "baseline/r4-c1024-off": [
+    "A2A_PERFORMANCE_MODE server=async executor=native_coroutine",
+    "A2A_PERFORMANCE_TOPOLOGY ingress=shared dispatcher_threads=2 http_application_threads=4 http_network_threads=1 http_pending_limit=4096",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=125055 warmup=11185"
+  ],
+  "baseline/r4-c1024-on": [
+    "A2A_PERFORMANCE_MODE server=async executor=native_coroutine",
+    "A2A_PERFORMANCE_TOPOLOGY ingress=shared dispatcher_threads=2 http_application_threads=4 http_network_threads=1 http_pending_limit=4096",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=150875 warmup=13517"
+  ],
+  "baseline/r4-c1024-sync": [
+    "A2A_PERFORMANCE_MODE server=sync executor=synchronous",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=185755 warmup=14804"
+  ],
+  "baseline/r4-c2048-off": [
+    "A2A_PERFORMANCE_MODE server=async executor=native_coroutine",
+    "A2A_PERFORMANCE_TOPOLOGY ingress=shared dispatcher_threads=2 http_application_threads=4 http_network_threads=1 http_pending_limit=4096",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=115112 warmup=10845"
+  ],
+  "baseline/r4-c2048-on": [
+    "A2A_PERFORMANCE_MODE server=async executor=native_coroutine",
+    "A2A_PERFORMANCE_TOPOLOGY ingress=shared dispatcher_threads=2 http_application_threads=4 http_network_threads=1 http_pending_limit=4096",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=146295 warmup=11317"
+  ],
+  "baseline/r4-c2048-sync": [
+    "A2A_PERFORMANCE_MODE server=sync executor=synchronous",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=202456 warmup=16536"
+  ],
+  "baseline/r5-c1024-off": [
+    "A2A_PERFORMANCE_MODE server=async executor=native_coroutine",
+    "A2A_PERFORMANCE_TOPOLOGY ingress=shared dispatcher_threads=2 http_application_threads=4 http_network_threads=1 http_pending_limit=4096",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=125022 warmup=10473"
+  ],
+  "baseline/r5-c1024-on": [
+    "A2A_PERFORMANCE_MODE server=async executor=native_coroutine",
+    "A2A_PERFORMANCE_TOPOLOGY ingress=shared dispatcher_threads=2 http_application_threads=4 http_network_threads=1 http_pending_limit=4096",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=140301 warmup=11289"
+  ],
+  "baseline/r5-c1024-sync": [
+    "A2A_PERFORMANCE_MODE server=sync executor=synchronous",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=169302 warmup=11047"
+  ],
+  "baseline/r5-c2048-off": [
+    "A2A_PERFORMANCE_MODE server=async executor=native_coroutine",
+    "A2A_PERFORMANCE_TOPOLOGY ingress=shared dispatcher_threads=2 http_application_threads=4 http_network_threads=1 http_pending_limit=4096",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=141247 warmup=13685"
+  ],
+  "baseline/r5-c2048-on": [
+    "A2A_PERFORMANCE_MODE server=async executor=native_coroutine",
+    "A2A_PERFORMANCE_TOPOLOGY ingress=shared dispatcher_threads=2 http_application_threads=4 http_network_threads=1 http_pending_limit=4096",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=138041 warmup=13024"
+  ],
+  "baseline/r5-c2048-sync": [
+    "A2A_PERFORMANCE_MODE server=sync executor=synchronous",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=189609 warmup=13606"
+  ],
+  "preflight/one-client-core": [
+    "A2A_PERFORMANCE_MODE server=async executor=native_coroutine",
+    "A2A_PERFORMANCE_TOPOLOGY ingress=shared dispatcher_threads=2 http_application_threads=4 http_network_threads=1 http_pending_limit=4096",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=181068 warmup=14758"
+  ],
+  "profile/r1-c2048-on": [
+    "A2A_PERFORMANCE_MODE server=async executor=native_coroutine",
+    "A2A_PERFORMANCE_TOPOLOGY ingress=shared dispatcher_threads=2 http_application_threads=4 http_network_threads=1 http_pending_limit=4096",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=138781 warmup=12105"
+  ],
+  "profile/r2-c2048-sync": [
+    "A2A_PERFORMANCE_MODE server=sync executor=synchronous",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=144851 warmup=15165"
+  ],
+  "profile/r3-c2048-on": [
+    "A2A_PERFORMANCE_MODE server=async executor=native_coroutine",
+    "A2A_PERFORMANCE_TOPOLOGY ingress=shared dispatcher_threads=2 http_application_threads=4 http_network_threads=1 http_pending_limit=4096",
+    "Performance SUT shutdown: HTTP connection threads joined",
+    "A2A_HTTP_DIAGNOSTICS accepted_connections=0 completed_unary_operations=0 operations_per_connection=0 finite_stream_connections=0 completed_finite_streams=0 finite_streams_per_connection=0 connections_reused_after_finite_stream=0",
+    "A2A_PERFORMANCE_ADMISSION measured=127452 warmup=11555"
+  ]
+}
