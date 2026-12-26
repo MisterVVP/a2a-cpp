@@ -147,9 +147,8 @@ asio::awaitable<core::Result<EventHttpResponse>> StreamResponse(HttpServerReques
                                                                 engine::RequestExecutionContext /*context*/) {
   EventHttpResponse result;
   result.response.status_code = core::http::kStatusOk;
-  result.stream = [](std::shared_ptr<HttpEventStream> stream, const engine::RequestExecutionContext& /*context*/) {
-    return stream->Write(std::string(kEvent));
-  };
+  result.stream = [](const std::shared_ptr<HttpEventStream>& stream,
+                     const engine::RequestExecutionContext& /*context*/) { return stream->Write(std::string(kEvent)); };
   co_return result;
 }
 
@@ -516,7 +515,7 @@ TEST(EventHttpServer, IdleNativeStreamLeavesUnarySerializationInline) {
   const auto stream = std::make_shared<NativeStreamProbe>();
   const http_runtime::NativeHttpWorkQueue work{.executor = encoding.get_executor()};
   SubmitNativeRequest(
-      handler, kIdleSubscription, subscription.Context(), [](core::Result<HttpServerResponse>) {}, work,
+      handler, kIdleSubscription, subscription.Context(), [](const core::Result<HttpServerResponse>&) {}, work,
       [stream] { return std::shared_ptr<http_runtime::NativeHttpStream>(stream); });
   (void)dispatch.poll();
   EXPECT_TRUE(stream->started);
@@ -720,15 +719,16 @@ TEST(EventHttpServer, ShutdownKeepsNativeHandlerAliveUntilInvocationReturns) {
   auto executor = application.get_future();
   std::promise<void> release;
   auto released = release.get_future();
-  http_runtime::NativeHttpHandler handler =
-      [response = std::move(response), &application, &released](
-          HttpServerRequest, engine::RequestExecutionContext, http_runtime::NativeHttpCompletion complete,
-          const http_runtime::NativeHttpStreamFactory&, const http_runtime::NativeHttpWorkQueue& work) {
-        auto& wait = released;
-        application.set_value(work.executor);
-        complete(*response);
-        wait.wait();
-      };
+  http_runtime::NativeHttpHandler handler = [response = std::move(response), &application, &released](
+                                                const HttpServerRequest&, const engine::RequestExecutionContext&,
+                                                const http_runtime::NativeHttpCompletion& complete,
+                                                const http_runtime::NativeHttpStreamFactory&,
+                                                const http_runtime::NativeHttpWorkQueue& work) {
+    auto& wait = released;
+    application.set_value(work.executor);
+    complete(*response);
+    wait.wait();
+  };
   http_runtime::EventHttpListener listener(DrainProbeHandler{.probe = std::move(probe)}, std::move(handler),
                                            {.application_threads = kShutdownWorkers, .idle_timeout = kTimeout});
   ASSERT_TRUE(listener.Start().ok());
@@ -747,11 +747,12 @@ TEST(EventHttpServer, ShutdownKeepsNativeHandlerAliveUntilInvocationReturns) {
 constexpr std::string_view kSubscribeRequest = "GET /a2a/tasks/native:subscribe HTTP/1.1\r\nA2A-Version: 1.0\r\n\r\n";
 constexpr auto kBorrowedJoinObservation = std::chrono::milliseconds(50);
 
-http_runtime::NativeHttpHandler BorrowedIngressHandler(asio::thread_pool::executor_type executor,
+http_runtime::NativeHttpHandler BorrowedIngressHandler(const asio::thread_pool::executor_type& executor,
                                                        std::future<void>& released, std::atomic_bool& returned) {
-  return [executor, &released, &returned](
-             HttpServerRequest request, engine::RequestExecutionContext, http_runtime::NativeHttpCompletion complete,
-             const http_runtime::NativeHttpStreamFactory&, const http_runtime::NativeHttpWorkQueue&) {
+  return [executor, &released, &returned](const HttpServerRequest& request, const engine::RequestExecutionContext&,
+                                          const http_runtime::NativeHttpCompletion& complete,
+                                          const http_runtime::NativeHttpStreamFactory&,
+                                          const http_runtime::NativeHttpWorkQueue&) {
     EXPECT_TRUE(executor.running_in_this_thread());
     complete(Respond(request));
     released.wait();
@@ -962,7 +963,7 @@ asio::awaitable<core::Result<EventHttpResponse>> HalfClosedResponse(std::shared_
 void ExpectHalfClosedStream(bool pipeline) {
   const auto state = std::make_shared<HalfClosedStream>();
   auto stopped = state->stopped.get_future();
-  EventHttpServer::AsyncHandler handler = [state](HttpServerRequest request, engine::RequestExecutionContext) {
+  EventHttpServer::AsyncHandler handler = [state](HttpServerRequest request, const engine::RequestExecutionContext&) {
     return HalfClosedResponse(state, std::move(request));
   };
   EventHttpServer server(std::move(handler));
@@ -1022,7 +1023,7 @@ asio::awaitable<core::Result<EventHttpResponse>> FailingResponse(std::shared_ptr
 TEST(EventHttpServer, ProducerFailureSignalsCancellationAfterHeaders) {
   auto promise = std::make_shared<ContextPromise>();
   auto context = promise->get_future();
-  EventHttpServer::AsyncHandler handler = [promise](HttpServerRequest, engine::RequestExecutionContext) {
+  EventHttpServer::AsyncHandler handler = [promise](const HttpServerRequest&, const engine::RequestExecutionContext&) {
     return FailingResponse(promise);
   };
   EventHttpServer server(std::move(handler));
@@ -1055,7 +1056,7 @@ asio::awaitable<core::Result<EventHttpResponse>> LegacyStreamResponse(std::share
 
 TEST(EventHttpServer, BlockingWriterIsRejectedWithoutInvokingEitherProducer) {
   auto called = std::make_shared<std::atomic_bool>(false);
-  EventHttpServer::AsyncHandler handler = [called](HttpServerRequest, engine::RequestExecutionContext) {
+  EventHttpServer::AsyncHandler handler = [called](const HttpServerRequest&, const engine::RequestExecutionContext&) {
     return LegacyStreamResponse(called);
   };
   EventHttpServer server(std::move(handler));
@@ -1180,11 +1181,11 @@ TEST(EventHttpServer, SlowReaderDoesNotStallUnaryAndShutdownWakesPendingWrite) {
   auto finished = state->finished.get_future();
   EventHttpServerOptions options;
   options.application_threads = 1;
-  EventHttpServer server(
-      EventHttpServer::AsyncHandler([state](HttpServerRequest request, engine::RequestExecutionContext /*context*/) {
-        return SlowHandle(state, std::move(request));
-      }),
-      options);
+  EventHttpServer server(EventHttpServer::AsyncHandler(
+                             [state](HttpServerRequest request, const engine::RequestExecutionContext& /*context*/) {
+                               return SlowHandle(state, std::move(request));
+                             }),
+                         options);
   ASSERT_TRUE(server.Start().ok());
   asio::io_context io;
   auto slow = Connect(io, server);
@@ -1387,7 +1388,7 @@ TEST(EventHttpServer, RetainedStreamSinkRejectsWritesAfterListenerDestruction) {
   auto sink = promise->get_future();
   asio::io_context io;
   {
-    EventHttpServer::AsyncHandler handler = [promise](HttpServerRequest /*request*/,
+    EventHttpServer::AsyncHandler handler = [promise](const HttpServerRequest& /*request*/,
                                                       const engine::RequestExecutionContext& /*context*/) {
       return RetainedResponse(promise);
     };

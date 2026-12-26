@@ -29,7 +29,7 @@ constexpr std::string_view kOpaqueMediaType = "application/x-opaque-sut-type";
 constexpr std::string_view kRawContent = "sut";
 constexpr const char* kMessageId = "media-type-message";
 
-std::unique_ptr<a2a::tests::sut::SutAgent> MakeAgent(a2a::tests::sut::SutAgentOptions options = {}) {
+std::unique_ptr<a2a::tests::sut::SutAgent> MakeAgent(const a2a::tests::sut::SutAgentOptions& options = {}) {
   const a2a::server::stores::InMemoryStoreFactory factory;
   auto stores = factory.CreateStoreBundle();
   EXPECT_TRUE(stores.ok());
@@ -37,7 +37,7 @@ std::unique_ptr<a2a::tests::sut::SutAgent> MakeAgent(a2a::tests::sut::SutAgentOp
       std::move(stores.value()),
       a2a::tests::sut::SutEndpoints{
           .rest_url = std::string(kRestUrl), .json_rpc_url = std::string(kRpcUrl), .grpc_url = std::string(kGrpcUrl)},
-      std::move(options));
+      options);
 }
 
 TEST(SutAgentTest, AllInterfacesAdvertiseTheSameProtocolAndCapabilities) {
@@ -104,7 +104,7 @@ TEST(SutAgentTest, UnsupportedPartRejectsTheWholeConformanceRequest) {
 TEST(SutAgentTest, OpaqueMessagePartsAreRetainedWithoutDecoding) {
   a2a::tests::sut::SutAgentOptions options;
   options.allow_opaque_input = true;
-  const auto agent = MakeAgent(std::move(options));
+  const auto agent = MakeAgent(options);
   a2a::server::RequestContext context;
   const auto result = agent->dispatcher().Dispatch(
       {.operation = a2a::server::DispatcherOperation::kSendMessage, .payload = MediaRequest(kOpaqueMediaType)},
