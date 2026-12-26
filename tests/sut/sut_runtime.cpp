@@ -336,7 +336,7 @@ int RunSutRuntime(int argc, char** argv, const SutRuntimeOptions& options) {
   if (!options.asynchronous) {
     agent_options.value().blocking_get_task_delay = options.get_task_delay;
   }
-  SutAgent agent(std::move(stores.value()), config.value().endpoints, std::move(agent_options.value()));
+  SutAgent agent(std::move(stores.value()), config.value().endpoints, agent_options.value());
 #ifdef A2A_SUT_ASYNC
   if (options.seed_pipeline_task && !SeedPipelineTask(*agent.task_store()).ok()) {
     std::cerr << kPipelineStoreSetupFailed << '\n';

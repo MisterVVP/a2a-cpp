@@ -162,8 +162,8 @@ void CheckConcurrency(std::size_t count) {
   std::vector<core::AsyncHandle> handles;
   handles.reserve(count);
   for (std::size_t index = 0; index < count; ++index) {
-    auto operation = client.DeliverAsync(PushRequest(server.url()),
-                                         [&](auto result) { CountCompleted(std::move(result), completed); });
+    auto operation =
+        client.DeliverAsync(PushRequest(server.url()), [&](const auto& result) { CountCompleted(result, completed); });
     ASSERT_TRUE(operation.ok());
     handles.push_back(std::move(operation.value()));
   }

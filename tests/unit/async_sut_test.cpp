@@ -54,8 +54,8 @@ server::stores::StoreBundle Stores() {
 }
 class AsyncFixture final {
  public:
-  AsyncFixture(stores::StoreBundle stores, const SutEndpoints& endpoints, SutAgentOptions options)
-      : agent_(std::move(stores), endpoints, std::move(options)),
+  AsyncFixture(stores::StoreBundle stores, const SutEndpoints& endpoints, const SutAgentOptions& options)
+      : agent_(std::move(stores), endpoints, options),
         runtime_(std::make_shared<SutCoroutineExecutor>(agent_), {.interceptors = {agent_.interceptor()},
                                                                   .agent_card_provider = agent_.card_provider(),
                                                                   .security_policy = agent_.security_policy(),
@@ -69,9 +69,9 @@ class AsyncFixture final {
   SutAgent agent_;
   AsyncRuntime runtime_;
 };
-std::unique_ptr<AsyncFixture> Agent(SutAgentOptions options = GrpcOptions()) {
+std::unique_ptr<AsyncFixture> Agent(const SutAgentOptions& options = GrpcOptions()) {
   return std::make_unique<AsyncFixture>(
-      Stores(), SutEndpoints{.rest_url = {}, .json_rpc_url = {}, .grpc_url = kEndpoint}, std::move(options));
+      Stores(), SutEndpoints{.rest_url = {}, .json_rpc_url = {}, .grpc_url = kEndpoint}, options);
 }
 DispatchRequest GetRequest() {
   lf::a2a::v1::GetTaskRequest get;
