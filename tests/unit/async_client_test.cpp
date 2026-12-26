@@ -397,8 +397,8 @@ TEST(AsyncClientContractTest, FacadeCopiesObserveOwnerDestructionAndCancelPendin
   owner.reset();
   ExpectCancelledTask(future);
   operation.value().Wait();
-  EXPECT_FALSE(view.GetTask({}, [](auto value) { (void)value; }).ok());
-  EXPECT_FALSE(copied_view.GetTask({}, [](auto value) { (void)value; }).ok());
+  EXPECT_FALSE(view.GetTask({}, [](const auto& value) { (void)value; }).ok());
+  EXPECT_FALSE(copied_view.GetTask({}, [](const auto& value) { (void)value; }).ok());
 }
 
 class CountingInterceptor final : public client::ClientInterceptor {
@@ -441,7 +441,7 @@ TEST(AsyncClientContractTest, InterceptorCanRegisterAnotherWithoutDeadlockOrUnpa
   owner.AddInterceptor(std::make_shared<RegisteringInterceptor>(owner, counter));
   EXPECT_TRUE(owner.GetTask({}).ok());
   ExpectCallCounts(*counter, 0);
-  auto operation = owner.Async().GetTask({}, [](auto value) { (void)value; });
+  auto operation = owner.Async().GetTask({}, [](const auto& value) { (void)value; });
   ASSERT_TRUE(operation.ok());
   operation.value().Wait();
   ExpectCallCounts(*counter, 1);
@@ -454,7 +454,7 @@ TEST(AsyncClientContractTest, ThrowingAsyncProviderPairsInterceptorsWithoutCalli
   owner.AddInterceptor(counter);
   fake->on_async = [] { throw std::runtime_error(kFailure); };
   bool callback_called = false;
-  auto operation = owner.Async().GetTask({}, [&](auto value) {
+  auto operation = owner.Async().GetTask({}, [&](const auto& value) {
     (void)value;
     callback_called = true;
   });
@@ -469,10 +469,10 @@ TEST(AsyncClientContractTest, FacadeCanBeMovedAndReassigned) {
   auto original = owner.Async();
   auto moved = std::move(original);
   original = owner.Async();
-  auto operation = moved.GetTask({}, [](auto value) { (void)value; });
+  auto operation = moved.GetTask({}, [](const auto& value) { (void)value; });
   ASSERT_TRUE(operation.ok());
   operation.value().Wait();
-  auto reassigned = original.GetTask({}, [](auto value) { (void)value; });
+  auto reassigned = original.GetTask({}, [](const auto& value) { (void)value; });
   ASSERT_TRUE(reassigned.ok());
   reassigned.value().Wait();
 }
@@ -639,14 +639,14 @@ TEST(AsyncClientContractTest, DestroyDrainsInterceptorsBeforeCompletionAndReject
   client::A2AClient client(std::move(transport));
   std::vector<int> order;
   client.AddInterceptor(std::make_shared<RecordingInterceptor>(order));
-  auto started = client.Async().GetTask({}, [&](auto result) {
+  auto started = client.Async().GetTask({}, [&](const auto& result) {
     EXPECT_FALSE(result.ok());
     order.push_back(kCompletionEvent);
   });
   ASSERT_TRUE(started.ok());
   EXPECT_TRUE(client.Destroy().ok());
   EXPECT_EQ(order, (std::vector<int>{kBeforeEvent, kAfterEvent, kCompletionEvent}));
-  EXPECT_FALSE(client.Async().GetTask({}, [](auto result) { (void)result; }).ok());
+  EXPECT_FALSE(client.Async().GetTask({}, [](const auto& result) { (void)result; }).ok());
 }
 
 TEST(AsyncClientContractTest, ConcurrentDestroyCallsBothDrainTheSameCallbacks) {
@@ -664,7 +664,7 @@ TEST(AsyncClientContractTest, ConcurrentDestroyCallsBothDrainTheSameCallbacks) {
     }
   };
   client::A2AClient client(std::move(transport));
-  auto operation = client.Async().GetTask({}, [&](auto result) {
+  auto operation = client.Async().GetTask({}, [&](const auto& result) {
     (void)result;
     entered.set_value();
     release_future.wait();
@@ -689,7 +689,7 @@ TEST(AsyncClientContractTest, CompletionCanDestroyClientAndThrow) {
   auto client = std::make_unique<client::A2AClient>(std::make_unique<FakeTransport>());
   std::promise<void> done;
   auto future = done.get_future();
-  auto started = client->Async().GetTask({}, [&](auto result) {
+  auto started = client->Async().GetTask({}, [&](const auto& result) {
     EXPECT_TRUE(result.ok());
     client.reset();
     done.set_value();
@@ -720,16 +720,16 @@ TEST(AsyncClientContractTest, CapacityIncludesPendingCallbacksAndRecovers) {
   std::vector<core::AsyncCompletion<int>> pending;
   pending.reserve(kCapacity);
   for (std::size_t index = 0; index < kCapacity; ++index) {
-    auto token = scope.Start<int>([](auto result) { (void)result; }, kWait);
+    auto token = scope.Start<int>([](const auto& result) { (void)result; }, kWait);
     ASSERT_TRUE(token.ok());
     pending.push_back(std::move(token.value()));
   }
-  EXPECT_FALSE(scope.Start<int>([](auto result) { (void)result; }, kWait).ok());
+  EXPECT_FALSE(scope.Start<int>([](const auto& result) { (void)result; }, kWait).ok());
   for (const auto& token : pending) {
     token.Complete(1);
     token.handle().Wait();
   }
-  EXPECT_TRUE(scope.Start<int>([](auto result) { (void)result; }, kWait).ok());
+  EXPECT_TRUE(scope.Start<int>([](const auto& result) { (void)result; }, kWait).ok());
 }
 
 void ExpectDeadline(const core::Result<int>& result) {
@@ -741,7 +741,7 @@ TEST(AsyncClientContractTest, EarlierDeadlinePreemptsLongTimerWait) {
   std::promise<core::Result<int>> result;
   auto future = result.get_future();
   core::AsyncScope scope;
-  auto later = scope.Start<int>([](auto value) { (void)value; }, kLongDeadline);
+  auto later = scope.Start<int>([](const auto& value) { (void)value; }, kLongDeadline);
   ASSERT_TRUE(later.ok());
   std::this_thread::sleep_for(kTimeout);
 
@@ -757,7 +757,7 @@ TEST(AsyncClientContractTest, RemovingHeadPreservesRemainingDeadline) {
   std::promise<core::Result<int>> result;
   auto future = result.get_future();
   core::AsyncScope scope;
-  auto head = scope.Start<int>([](auto value) { EXPECT_TRUE(value.ok()); }, kRemovalDeadline);
+  auto head = scope.Start<int>([](const auto& value) { EXPECT_TRUE(value.ok()); }, kRemovalDeadline);
   ASSERT_TRUE(head.ok());
   auto remaining = scope.Start<int>([&](auto value) { result.set_value(std::move(value)); }, kRemainingDeadline);
   ASSERT_TRUE(remaining.ok());
@@ -775,7 +775,7 @@ TEST(AsyncClientContractTest, RemovingNonheadPreservesEarliestDeadline) {
   core::AsyncScope scope;
   auto earliest = scope.Start<int>([&](auto value) { result.set_value(std::move(value)); }, kRemovalDeadline);
   ASSERT_TRUE(earliest.ok());
-  auto later = scope.Start<int>([](auto value) { EXPECT_TRUE(value.ok()); }, kLongDeadline);
+  auto later = scope.Start<int>([](const auto& value) { EXPECT_TRUE(value.ok()); }, kLongDeadline);
   ASSERT_TRUE(later.ok());
 
   later.value().Complete(kCompletedValue);
@@ -787,7 +787,7 @@ TEST(AsyncClientContractTest, RemovingNonheadPreservesEarliestDeadline) {
 
 TEST(AsyncClientContractTest, EarlierAdmissionAfterCompletionPreemptsStaleTimerWait) {
   core::AsyncScope scope;
-  auto completed = scope.Start<int>([](auto value) { EXPECT_TRUE(value.ok()); }, kLongDeadline);
+  auto completed = scope.Start<int>([](const auto& value) { EXPECT_TRUE(value.ok()); }, kLongDeadline);
   ASSERT_TRUE(completed.ok());
   std::this_thread::sleep_for(kTimeout);
   completed.value().Complete(kCompletedValue);
@@ -806,7 +806,7 @@ TEST(AsyncClientContractTest, MaximumTimeoutDoesNotHideFiniteDeadline) {
   std::promise<core::Result<int>> result;
   auto future = result.get_future();
   core::AsyncScope scope;
-  auto untimed = scope.Start<int>([](auto value) { (void)value; }, std::chrono::milliseconds::max());
+  auto untimed = scope.Start<int>([](const auto& value) { (void)value; }, std::chrono::milliseconds::max());
   ASSERT_TRUE(untimed.ok());
   std::this_thread::sleep_for(kTimeout);
 
@@ -827,7 +827,7 @@ TEST(AsyncClientContractTest, ExpiredSentinelDoesNotHideFiniteDeadline) {
   auto future = result.get_future();
   core::AsyncScope scope;
   auto expired = scope.Start<int>(
-      [&](auto value) {
+      [&](const auto& value) {
         ExpectDeadline(value);
         entered.set_value();
         release_future.wait();
@@ -854,7 +854,7 @@ TEST(AsyncClientContractTest, ExpiredBatchCompletesOnceAndReleasesAdmission) {
   handles.reserve(kDeadlineBatch);
   for (std::size_t index = 0; index < kDeadlineBatch; ++index) {
     auto token = scope.Start<int>(
-        [&expired](auto result) {
+        [&expired](const auto& result) {
           ExpectDeadline(result);
           ++expired;
         },
@@ -866,7 +866,7 @@ TEST(AsyncClientContractTest, ExpiredBatchCompletesOnceAndReleasesAdmission) {
     handle.Wait();
   }
   EXPECT_EQ(expired.load(), kDeadlineBatch);
-  auto recovered = scope.Start<int>([](auto result) { (void)result; }, kWait);
+  auto recovered = scope.Start<int>([](const auto& result) { (void)result; }, kWait);
   ASSERT_TRUE(recovered.ok());
   recovered.value().Complete(1);
   recovered.value().handle().Wait();
@@ -893,7 +893,7 @@ TEST(AsyncClientContractTest, StreamCallbackShutdownDoesNotWaitOnUnaryCallback) 
   std::promise<void> release;
   auto release_future = release.get_future();
   auto token = scope.Start<int>(
-      [&](auto result) {
+      [&](const auto& result) {
         (void)result;
         entered.set_value();
         release_future.wait();
@@ -916,7 +916,7 @@ TEST(AsyncClientContractTest, MissingCallbackAndClosedScopeRejectWithoutCompleti
   core::AsyncScope scope;
   EXPECT_FALSE(scope.Start<int>({}, kWait).ok());
   scope.Shutdown();
-  EXPECT_FALSE(scope.Start<int>([](auto result) { (void)result; }, kWait).ok());
+  EXPECT_FALSE(scope.Start<int>([](const auto& result) { (void)result; }, kWait).ok());
 }
 
 TEST(AsyncClientContractTest, ImmediateContinuationDoesNotReenterNestedInitiation) {
@@ -925,10 +925,10 @@ TEST(AsyncClientContractTest, ImmediateContinuationDoesNotReenterNestedInitiatio
   std::promise<bool> completed;
   auto result = completed.get_future();
   auto initial = trigger.Start<void>(
-      [&](auto) {
+      [&](const auto&) {
         g_inside_nested_initiation = true;
         const auto nested = client.Async().GetTask(
-            {}, [&](auto response) { completed.set_value(response.ok() && !g_inside_nested_initiation); });
+            {}, [&](const auto& response) { completed.set_value(response.ok() && !g_inside_nested_initiation); });
         g_inside_nested_initiation = false;
         EXPECT_TRUE(nested.ok());
       },
@@ -943,7 +943,7 @@ TEST(AsyncClientContractTest, ContinuationCanDestroyItsScopeAndThrowWithoutPreve
   core::AsyncScope trigger;
   auto owner = std::make_unique<core::AsyncScope>();
   auto target = owner->Start<int>(
-      [&](auto) {
+      [&](const auto&) {
         owner.reset();
         throw std::runtime_error(kFailure);
       },
@@ -952,7 +952,7 @@ TEST(AsyncClientContractTest, ContinuationCanDestroyItsScopeAndThrowWithoutPreve
   std::promise<void> returned;
   auto result = returned.get_future();
   auto initial = trigger.Start<void>(
-      [&](auto) {
+      [&](const auto&) {
         target.value().CompleteContinuation(kCompletedValue);
         returned.set_value();
       },
@@ -965,17 +965,17 @@ TEST(AsyncClientContractTest, ContinuationCanDestroyItsScopeAndThrowWithoutPreve
 }
 
 client::HttpAsyncFetcher ImmediateFetcher(core::AsyncScope& network, int& requests) {
-  return
-      [&](http::Request request, core::Completion<client::HttpResponse> completion) -> core::Result<core::AsyncHandle> {
-        EXPECT_FALSE(request.headers.empty());
-        ++requests;
-        auto token = network.Start<client::HttpResponse>(std::move(completion), kWait);
-        if (!token.ok()) {
-          return token.error();
-        }
-        token.value().Complete(client::HttpResponse{.status_code = kOk, .body = kCard});
-        return token.value().handle();
-      };
+  return [&](const http::Request& request,
+             core::Completion<client::HttpResponse> completion) -> core::Result<core::AsyncHandle> {
+    EXPECT_FALSE(request.headers.empty());
+    ++requests;
+    auto token = network.Start<client::HttpResponse>(std::move(completion), kWait);
+    if (!token.ok()) {
+      return token.error();
+    }
+    token.value().Complete(client::HttpResponse{.status_code = kOk, .body = kCard});
+    return token.value().handle();
+  };
 }
 core::Result<lf::a2a::v1::AgentCard> FetchCard(client::DiscoveryClient& discovery, bool extended = false,
                                                std::chrono::milliseconds wait = kWait) {

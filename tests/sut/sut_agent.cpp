@@ -436,7 +436,7 @@ class SutAgent::Impl final {
   server::Dispatcher dispatcher_;
 };
 
-SutAgent::SutAgent(server::stores::StoreBundle stores, const SutEndpoints& endpoints, SutAgentOptions options)
+SutAgent::SutAgent(server::stores::StoreBundle stores, const SutEndpoints& endpoints, const SutAgentOptions& options)
     : impl_(std::make_shared<Impl>(std::move(stores), endpoints, options)) {}
 std::shared_ptr<server::AgentExecutor> SutAgent::executor() const { return {impl_, &impl_->executor_}; }
 server::Dispatcher& SutAgent::dispatcher() noexcept { return impl_->dispatcher_; }

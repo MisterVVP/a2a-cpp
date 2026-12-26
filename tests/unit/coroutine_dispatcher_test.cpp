@@ -62,7 +62,7 @@ class CoroutineDispatcherTest : public testing::Test {
   std::shared_ptr<RequestExecution> Send(const std::shared_ptr<Reply>& reply,
                                          DispatchRequest request = CoroutineRequest(), RequestContext metadata = {}) {
     auto accepted = dispatcher->Dispatch(std::move(request), std::move(metadata),
-                                         [reply](auto response, RequestExecutionContext context) {
+                                         [reply](auto response, const RequestExecutionContext& context) {
                                            reply->outcome = context.Outcome();
                                            if (reply->count.fetch_add(1) == 0) {
                                              reply->promise.set_value(std::move(response));
@@ -235,7 +235,7 @@ TEST_F(CoroutineDispatcherTest, CapacityIncludesCancelledCoroutinesUntilCleanup)
   ASSERT_TRUE(Started());
   dispatcher->Cancel(source);
   EXPECT_FALSE(Receive(first).ok());
-  const auto rejected = dispatcher->Dispatch(CoroutineRequest(), {}, [](auto, auto) {});
+  const auto rejected = dispatcher->Dispatch(CoroutineRequest(), {}, [](auto, const auto&) {});
   EXPECT_FALSE(rejected.ok());
   EXPECT_EQ(application->started, 1);
   ExpectAdmissionAfterCleanup();
@@ -250,7 +250,7 @@ TEST_F(CoroutineDispatcherTest, CancellationReleasesActiveSlotButRetainsPendingR
   for (std::size_t index = 0; index < kTwoPending; ++index) {
     CancelPendingCall(index + 1);
   }
-  EXPECT_FALSE(dispatcher->Dispatch(CoroutineRequest(), {}, [](auto, auto) {}).ok());
+  EXPECT_FALSE(dispatcher->Dispatch(CoroutineRequest(), {}, [](auto, const auto&) {}).ok());
   EXPECT_EQ(application->completed, 0);
   ExpectAdmissionAfterCleanup();
 }
@@ -271,8 +271,8 @@ TEST_F(CoroutineDispatcherTest, RetainsExecutorAfterDispatcherDestructionUntilCo
 }
 
 TEST_F(CoroutineDispatcherTest, ThrowingCompletionDoesNotEscapeEventLoop) {
-  const auto accepted =
-      dispatcher->Dispatch(CoroutineRequest(), {}, [](auto, auto) { throw std::runtime_error(kCoroutineFailure); });
+  const auto accepted = dispatcher->Dispatch(CoroutineRequest(), {},
+                                             [](auto, const auto&) { throw std::runtime_error(kCoroutineFailure); });
   EXPECT_TRUE(accepted.ok());
   EXPECT_NO_THROW(loop.run());
   EXPECT_EQ(application->completed, 1);

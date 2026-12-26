@@ -200,7 +200,7 @@ TEST(AsyncPushContractTest, InlinePrimaryCompletionCannotReplaceFallbackCancella
     if (++calls != 1U) {
       return fake.Requester()(std::move(request), std::move(completion));
     }
-    auto first = fake.Requester()(std::move(request), [](auto result) { (void)result; });
+    auto first = fake.Requester()(std::move(request), [](const auto& result) { (void)result; });
     completion(http::Response{.status_code = kPushError, .headers = {}, .body = {}});
     completion(http::Response{.status_code = kPushError, .headers = {}, .body = {}});
     return first;
@@ -234,12 +234,12 @@ TEST(AsyncPushContractTest, FallbackCanSucceedWithoutResettingDeadline) {
 TEST(AsyncPushContractTest, RequesterRejectionBecomesAsyncCompletion) {
   PushProbe probe;
   const auto caller = std::this_thread::get_id();
-  HttpAsyncPushNotificationDeliveryClient client(PushOptions(),
-                                                 [](auto request, auto completion) -> core::Result<core::AsyncHandle> {
-                                                   (void)request;
-                                                   (void)completion;
-                                                   return core::Error::Network(kPushFailure);
-                                                 });
+  HttpAsyncPushNotificationDeliveryClient client(
+      PushOptions(), [](const auto& request, const auto& completion) -> core::Result<core::AsyncHandle> {
+        (void)request;
+        (void)completion;
+        return core::Error::Network(kPushFailure);
+      });
   auto operation = client.DeliverAsync(PushRequest(), [&](auto result) {
     EXPECT_NE(std::this_thread::get_id(), caller);
     probe.Callback()(std::move(result));
@@ -291,12 +291,12 @@ TEST(AsyncPushContractTest, DefaultRequesterReportsDisabledLibcurlSupport) {
 #endif
 TEST(AsyncPushContractTest, RequesterExceptionBecomesInternalCompletion) {
   PushProbe probe;
-  HttpAsyncPushNotificationDeliveryClient client(PushOptions(),
-                                                 [](auto request, auto completion) -> core::Result<core::AsyncHandle> {
-                                                   (void)request;
-                                                   (void)completion;
-                                                   throw std::runtime_error(kPushFailure);
-                                                 });
+  HttpAsyncPushNotificationDeliveryClient client(
+      PushOptions(), [](const auto& request, const auto& completion) -> core::Result<core::AsyncHandle> {
+        (void)request;
+        (void)completion;
+        throw std::runtime_error(kPushFailure);
+      });
   auto operation = client.DeliverAsync(PushRequest(), probe.Callback());
   ASSERT_TRUE(operation.ok());
   const auto result = probe.Get();

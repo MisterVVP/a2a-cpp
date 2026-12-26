@@ -87,8 +87,9 @@ core::Result<DispatchResponse> Invoke(AsyncFixture& agent, DispatchRequest reque
                                       RequestContext metadata = Metadata()) {
   auto reply = std::make_shared<std::promise<core::Result<DispatchResponse>>>();
   auto future = reply->get_future();
-  const auto admitted = agent.dispatcher()->Dispatch(
-      std::move(request), std::move(metadata), [reply](auto result, auto) { reply->set_value(std::move(result)); });
+  const auto admitted =
+      agent.dispatcher()->Dispatch(std::move(request), std::move(metadata),
+                                   [reply](auto result, const auto&) { reply->set_value(std::move(result)); });
   if (!admitted.ok()) {
     return admitted.error();
   }
@@ -216,10 +217,10 @@ TEST(AsyncSutTest, BoundedBackendWorkLeavesDispatcherAvailableForCardsAndShutdow
   for (std::size_t index = 0; index < kCalls; ++index) {
     auto reply = std::make_shared<std::promise<RequestOutcome>>();
     replies.push_back(reply->get_future());
-    EXPECT_TRUE(
-        agent.dispatcher()
-            ->Dispatch(GetRequest(), Metadata(), [reply](auto, auto context) { reply->set_value(context.Outcome()); })
-            .ok());
+    EXPECT_TRUE(agent.dispatcher()
+                    ->Dispatch(GetRequest(), Metadata(),
+                               [reply](auto, const auto& context) { reply->set_value(context.Outcome()); })
+                    .ok());
   }
   ASSERT_TRUE(gate->WaitForWorkers(BlockingExecutorOptions::kDefaultWorkers));
   EXPECT_TRUE(Invoke(agent, {.operation = DispatcherOperation::kGetExtendedAgentCard,

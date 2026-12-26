@@ -354,7 +354,7 @@ TEST(AsyncRuntimeTest, ShutdownFromCompletionDoesNotBlockOrReplaceSuccess) {
   auto completed = reply->get_future();
   const auto accepted =
       runtime.dispatcher()->Dispatch({.operation = DispatcherOperation::kGetTask, .payload = Request()}, {},
-                                     [&runtime, reply](auto result, auto context) {
+                                     [&runtime, reply](auto result, const auto& context) {
                                        const bool valid = result.ok() && RejectsWorkerJoin(runtime);
                                        runtime.Shutdown();
                                        reply->set_value(valid ? context.Outcome() : RequestOutcome::kFailed);
@@ -384,7 +384,7 @@ TEST(AsyncRuntimeTest, ShutdownCompletesLogicallyBeforeBackendCleanupAndJoinDrai
   auto completed = reply.get_future();
   const auto accepted =
       runtime.dispatcher()->Dispatch({.operation = DispatcherOperation::kGetTask, .payload = Request()}, {},
-                                     [&reply](auto, auto context) { reply.set_value(context.Outcome()); });
+                                     [&reply](auto, const auto& context) { reply.set_value(context.Outcome()); });
   ASSERT_TRUE(accepted.ok());
   ASSERT_TRUE(backend->gate->WaitForEntry());
   runtime.Shutdown();
@@ -394,9 +394,10 @@ TEST(AsyncRuntimeTest, ShutdownCompletesLogicallyBeforeBackendCleanupAndJoinDrai
   runtime.Join();
   runtime.Join();
   EXPECT_EQ(backend->calls.load(), kOne);
-  EXPECT_FALSE(runtime.dispatcher()
-                   ->Dispatch({.operation = DispatcherOperation::kGetTask, .payload = Request()}, {}, [](auto, auto) {})
-                   .ok());
+  EXPECT_FALSE(
+      runtime.dispatcher()
+          ->Dispatch({.operation = DispatcherOperation::kGetTask, .payload = Request()}, {}, [](auto, const auto&) {})
+          .ok());
 }
 
 TEST(AsyncRuntimeTest, DestructionCancelsAndDrainsNativeSuspendingCoroutine) {
@@ -407,7 +408,7 @@ TEST(AsyncRuntimeTest, DestructionCancelsAndDrainsNativeSuspendingCoroutine) {
     AsyncRuntime runtime(backend);
     const auto accepted =
         runtime.dispatcher()->Dispatch({.operation = DispatcherOperation::kGetTask, .payload = Request()}, {},
-                                       [&reply](auto, auto context) { reply.set_value(context.Outcome()); });
+                                       [&reply](auto, const auto& context) { reply.set_value(context.Outcome()); });
     ASSERT_TRUE(accepted.ok());
     ASSERT_TRUE(backend->WaitStarted(kOne));
   }

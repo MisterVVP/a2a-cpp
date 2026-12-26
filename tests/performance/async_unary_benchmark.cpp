@@ -107,7 +107,7 @@ class Measurement final {
       const auto started = Clock::now();
       auto accepted = client_.Async().ListTasks(
           {},
-          [this, index = *index, started](auto result) {
+          [this, index = *index, started](const auto& result) {
             Record(index, started, result.ok());
             StartAsync();
           },

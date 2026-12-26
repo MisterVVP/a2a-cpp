@@ -275,7 +275,7 @@ class NativeAsyncGrpcTest : public testing::Test {
     request.set_id(kTaskId);
     auto unary = client_->Async().GetTask(
         request,
-        [released](auto result) {
+        [released](const auto& result) {
           (void)result;
           released.wait();
         },
@@ -443,7 +443,7 @@ TEST_F(NativeAsyncGrpcTest, ConcurrentOperationsAndDestroyDrainCallbacks) {
   for (std::size_t index = 0; index < kConcurrentCalls; ++index) {
     auto operation = client_->Async().GetTask(
         request,
-        [&](auto result) {
+        [&](const auto& result) {
           (void)result;
           ++calls;
         },

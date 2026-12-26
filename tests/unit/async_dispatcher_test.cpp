@@ -230,7 +230,7 @@ class FakeTransport final {
                                                  std::optional<RequestExecution::Clock::time_point> deadline = {}) {
     return dispatcher.Dispatch(
         std::move(request), std::move(context),
-        [reply = reply_](auto response, RequestExecutionContext execution) {
+        [reply = reply_](auto response, const RequestExecutionContext& execution) {
           if (reply->count.fetch_add(1) == 0) {
             reply->thread = std::this_thread::get_id();
             reply->outcome = execution.Outcome();
@@ -769,12 +769,13 @@ TEST(AsyncDispatcherTest, DispatcherCanBeDestroyedFromItsOwnCompletion) {
   auto result = destroyed.get_future();
   // Only the completion accesses dispatcher after submission.
   auto* target = dispatcher.get();
-  const auto accepted = target->Dispatch(GetTaskRequest(), {}, [&](auto response, RequestExecutionContext context) {
-    EXPECT_TRUE(response.ok());
-    EXPECT_EQ(context.Outcome(), RequestOutcome::kSucceeded);
-    dispatcher.reset();
-    destroyed.set_value();
-  });
+  const auto accepted =
+      target->Dispatch(GetTaskRequest(), {}, [&](auto response, const RequestExecutionContext& context) {
+        EXPECT_TRUE(response.ok());
+        EXPECT_EQ(context.Outcome(), RequestOutcome::kSucceeded);
+        dispatcher.reset();
+        destroyed.set_value();
+      });
   ASSERT_TRUE(accepted.ok());
   ASSERT_EQ(result.wait_for(kWait), std::future_status::ready);
   EXPECT_EQ(dispatcher, nullptr);

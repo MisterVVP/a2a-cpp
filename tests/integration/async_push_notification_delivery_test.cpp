@@ -115,7 +115,7 @@ TEST(AsyncPushNetworkTest, SlowCallbackDoesNotStallUnrelatedDelivery) {
   auto ready = entered.get_future();
   PushProbe probe;
   HttpAsyncPushNotificationDeliveryClient client(PushOptions());
-  auto slow = client.DeliverAsync(PushRequest(server.url()), [gate, &entered](auto result) {
+  auto slow = client.DeliverAsync(PushRequest(server.url()), [gate, &entered](const auto& result) {
     EXPECT_TRUE(result.ok());
     entered.set_value();
     (void)gate.wait_for(kPushWait);
@@ -145,7 +145,7 @@ TEST(AsyncPushNetworkTest, CancelCompleteRaceRemainsOnceOnly) {
   EXPECT_TRUE(result.ok() || result.error().protocol_code() == core::AsyncHandle::kCancelled);
 }
 
-void CountCompleted(core::Result<PushDeliveryResult> result, std::atomic<std::size_t>& completed) {
+void CountCompleted(const core::Result<PushDeliveryResult>& result, std::atomic<std::size_t>& completed) {
   EXPECT_TRUE(result.ok());
   ++completed;
 }

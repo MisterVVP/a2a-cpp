@@ -59,7 +59,7 @@ int main() {
   auto reply = completion.get_future();
   const auto admitted = runtime.dispatcher()->Dispatch(
       {.operation = DispatcherOperation::kGetTask, .payload = std::move(request)}, {},
-      [&completion](auto result, auto) {
+      [&completion](auto result, const auto&) {
         completion.set_value(result.ok() && std::get<lf::a2a::v1::Task>(result.value().payload()).id() == kTaskId);
       });
   if (!admitted.ok()) {

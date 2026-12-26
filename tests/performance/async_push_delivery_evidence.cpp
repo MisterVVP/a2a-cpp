@@ -47,7 +47,7 @@ bool Measure(std::size_t count, bool asynchronous) {
   workers.reserve(count);
   for (std::size_t index = 0; index < count; ++index) {
     if (asynchronous) {
-      auto started = async.DeliverAsync(request, [&](auto result) { errors += result.ok() ? 0U : 1U; });
+      auto started = async.DeliverAsync(request, [&](const auto& result) { errors += result.ok() ? 0U : 1U; });
       if (started.ok()) {
         handles.push_back(std::move(started.value()));
       } else {

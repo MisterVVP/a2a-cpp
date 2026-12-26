@@ -67,7 +67,7 @@ struct SutAgentOptions final {
 
 class SutAgent final : private core::NonCopyableOrMovable {
  public:
-  SutAgent(server::stores::StoreBundle stores, const SutEndpoints& endpoints, SutAgentOptions options = {});
+  SutAgent(server::stores::StoreBundle stores, const SutEndpoints& endpoints, const SutAgentOptions& options = {});
   [[nodiscard]] std::shared_ptr<server::AgentExecutor> executor() const;
   [[nodiscard]] const lf::a2a::v1::AgentCard& agent_card() const noexcept;
   [[nodiscard]] std::shared_ptr<core::AgentCardProvider> card_provider() const;
