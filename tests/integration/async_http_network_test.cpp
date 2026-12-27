@@ -63,8 +63,8 @@ struct ConcurrentRequests final {
   std::vector<core::AsyncHandle> handles;
   void Start(const std::string& url) {
     for (std::size_t index = 0; index < kCalls; ++index) {
-      auto operation =
-          client.SendRequestAsync(RequestFor(url), [this](auto response) { ObserveResponse(response, completed); });
+      auto operation = client.SendRequestAsync(RequestFor(url),
+                                               [this](const auto& response) { ObserveResponse(response, completed); });
       if (!operation.ok()) {
         ADD_FAILURE() << operation.error().message();
         continue;
@@ -164,7 +164,7 @@ TEST(AsyncHttpNetworkTest, ShutdownDrainsAndRejectsNewRequests) {
   CurlLoopbackServer server(1, kTaskBody);
   http::Client client;
   std::atomic<std::size_t> completed{0};
-  auto operation = client.SendRequestAsync(RequestFor(server.url()), [&](auto response) {
+  auto operation = client.SendRequestAsync(RequestFor(server.url()), [&](const auto& response) {
     EXPECT_FALSE(response.ok());
     ++completed;
   });
@@ -172,7 +172,7 @@ TEST(AsyncHttpNetworkTest, ShutdownDrainsAndRejectsNewRequests) {
   ASSERT_TRUE(server.WaitForStreams(1));
   client.Shutdown();
   EXPECT_EQ(completed.load(), 1U);
-  EXPECT_FALSE(client.SendRequestAsync(RequestFor(server.url()), [](auto response) { (void)response; }).ok());
+  EXPECT_FALSE(client.SendRequestAsync(RequestFor(server.url()), [](const auto& response) { (void)response; }).ok());
 }
 
 TEST(AsyncHttpNetworkTest, InvalidHttpVersionCompletesWithValidationError) {

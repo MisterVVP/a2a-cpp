@@ -64,7 +64,7 @@ class AsyncStreamTest : public testing::Test {
                                          std::shared_ptr<AsyncServerStreamSession> destination = {}) {
     auto accepted = dispatcher->DispatchStream(
         StreamRequest(subscribe), {}, destination ? std::move(destination) : sink,
-        [this](auto response, auto context) {
+        [this](auto response, const auto& context) {
           ++deliveries;
           outcome = context.Outcome();
           completion.set_value(response.ok());
@@ -272,7 +272,7 @@ TEST_F(AsyncStreamTest, ShutdownClosesAdmissionAndCancelsSuspendedWrite) {
   dispatcher->Shutdown();
   EXPECT_FALSE(Receive());
   EXPECT_EQ(outcome, RequestOutcome::kServerShutdown);
-  EXPECT_FALSE(dispatcher->DispatchStream(StreamRequest(), {}, sink, [](auto, auto) {}).ok());
+  EXPECT_FALSE(dispatcher->DispatchStream(StreamRequest(), {}, sink, [](auto, const auto&) {}).ok());
 }
 lf::a2a::v1::StreamResponse ReadSynchronousEvent(ServerStreamSession& stream) {
   auto result = stream.Next();
@@ -331,7 +331,8 @@ TEST_F(AsyncStreamTest, MismatchedPayloadSkipsApplication) {
   auto request = StreamRequest(true);
   request.payload = ListTasksRequest{};
   EXPECT_TRUE(
-      dispatcher->DispatchStream(request, {}, sink, [this](auto value, auto) { completion.set_value(value.ok()); })
+      dispatcher
+          ->DispatchStream(request, {}, sink, [this](auto value, const auto&) { completion.set_value(value.ok()); })
           .ok());
   EXPECT_FALSE(Receive());
   EXPECT_EQ(application->started, 0);
