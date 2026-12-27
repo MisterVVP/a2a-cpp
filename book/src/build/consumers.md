@@ -11,8 +11,8 @@ cmake --build build-example --parallel
 ```
 
 Select another app with `-DA2A_EXAMPLE_APP=<name>`. The template defaults to
-`release/v0.6.1`. For reproducible builds, pin `A2A_CPP_GIT_TAG` to a release tag
-or reviewed commit:
+the same v0.6.1 source commit as the [vcpkg overlay](vcpkg.md). To select
+another release tag or reviewed commit, set `A2A_CPP_GIT_TAG`.
 
 ```bash
 cmake -S examples/fetch_content_consumer -B build-example \

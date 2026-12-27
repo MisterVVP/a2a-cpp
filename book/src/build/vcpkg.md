@@ -165,8 +165,8 @@ the host triplet that supplies the code generator. Only `a2a-cpp` requires an
 overlay port.
 
 The overlay fetches SDK sources from pinned commit
-`f7558df54271624ff87c98b027d2d5ba6db0b8b7` on the release branch. The
-commit pin lets the overlay build before the release tag is published. To test
+`ce359d5e844503c379916e023d79454c81f4b80f`. This commit contains the v0.6.1
+SDK sources and CMake package version, and can be used before the tag is published. To test
 changes in your local SDK sources, use
 [CMake installation](cmake.md#install-as-a-cmake-package).
 
