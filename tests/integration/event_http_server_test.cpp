@@ -674,7 +674,7 @@ ObservedResponse ObservePipelinedWrites(
     std::string_view request, EventHttpServerOptions options = {},
     std::shared_ptr<engine::CoroutineAgentExecutor> backend = std::make_shared<NativeBackend>()) {
   ObservedResponse response;
-  response.bytes = PipelineNativeRequest(request, options,
+  response.bytes = PipelineNativeRequest(request, std::move(options),
                                          {.progress =
                                               [&](std::size_t size, std::size_t consumed) {
                                                 if (consumed == 0) {

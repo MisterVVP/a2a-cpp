@@ -205,7 +205,7 @@ TEST_F(AsyncStreamTest, DeadlineBetweenReadyEventsPreventsSecondWrite) {
 
 TEST_F(AsyncStreamTest, ActiveSubscriptionPreventsPairBatching) {
   auto subscription_sink = std::make_shared<FakeStreamSink>();
-  auto subscription = dispatcher->DispatchStream(StreamRequest(true), {}, subscription_sink, [](auto, auto) {});
+  auto subscription = dispatcher->DispatchStream(StreamRequest(true), {}, subscription_sink, [](auto, const auto&) {});
   ASSERT_TRUE(subscription.ok());
   ASSERT_TRUE(PumpUntil(loop, [&] { return !subscription_sink->events.empty(); }));
   application->batch = true;
