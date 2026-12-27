@@ -121,7 +121,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-find_package(a2a_cpp 0.6.0 EXACT CONFIG REQUIRED)
+find_package(a2a_cpp 0.6.1 EXACT CONFIG REQUIRED)
 
 add_executable(my_a2a_app main.cpp)
 target_link_libraries(my_a2a_app PRIVATE a2a::client a2a::server a2a::core)
@@ -155,7 +155,7 @@ set(A2A_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(
   a2a_cpp
   GIT_REPOSITORY https://github.com/MisterVVP/a2a-cpp.git
-  GIT_TAG v0.6.0
+  GIT_TAG v0.6.1
 )
 FetchContent_MakeAvailable(a2a_cpp)
 
@@ -206,12 +206,12 @@ rm -rf build-example-hello_agent
 - macOS CI builds with Homebrew-provided dependencies and Ninja, then runs all registered CTest tests, including available Python-backed checks.
 - Windows CI and local Windows builds use vcpkg manifest dependencies and the Visual Studio 2022 generator. CI runs all registered C++ tests and the applicable Python-backed checks; three POSIX/compilation-database-dependent script tests are excluded with reasons documented in the workflow. See [vcpkg](vcpkg.md) for the helper script, manifest, triplet, and overlay details.
 
-## SDK v0.6.0 candidate builds
+## SDK v0.6.1 candidate builds
 
-SDK v0.6.0 targets A2A protocol 1.0 (v1.0.1 specification).
+SDK v0.6.1 targets A2A protocol 1.0 (v1.0.1 specification).
 For candidate validation, use your reviewed checkout with
 `FETCHCONTENT_SOURCE_DIR_A2A_CPP`, or pin a full reviewed candidate commit.
 See
-[async consumer setup](consumers.md#async-consumers-sdk-v060) for both installation
+[async consumer setup](consumers.md#async-consumers) for both installation
 paths, Boost setup and the event HTTP example. PostgreSQL store I/O remains
 synchronous even when coroutine execution is enabled.

@@ -2,6 +2,30 @@
 
 This documentation is intended to stay version-aware without embedding a release number in every page title.
 
+## SDK v0.6.1
+
+SDK **v0.6.1** targets **A2A protocol 1.0 (v1.0.1 specification)**. It
+improves two async server paths introduced in v0.6.0.
+
+- On HTTP+JSON and JSON-RPC, the event-driven server can write the first pair
+  of eligible compact SSE events together while preserving `WriteBatch`
+  acknowledgements. An internal finite producer used by the evidence SUT
+  can also stage both events and the terminator for one bounded response
+  write. Other results fall back to the streaming path.
+  [HTTP/SSE measurements](performance/reports.md#v061-finite-http-streaming) ·
+  [#361](https://github.com/MisterVVP/a2a-cpp/issues/361)
+- Native coroutine gRPC servers using `AsyncRuntime` can enable bounded
+  per-worker batching for `GetTask` with
+  `GrpcServerTransportOptions::batch_get_task_dispatch`. It defaults to
+  `false`. Applications can measure the effect on their own workloads.
+  [Configuration](server/async-grpc.md#threading-and-shutdown) ·
+  [#360](https://github.com/MisterVVP/a2a-cpp/issues/360)
+
+The synchronous build and APIs remain the defaults. Rebuild downstream
+applications against the v0.6.1 headers and libraries because the public gRPC
+options struct gained a field. Use the [installation guide](getting-started/installation.md)
+or [CMake and vcpkg packages](build/packaging.md) to upgrade.
+
 ## SDK v0.6.0
 
 SDK **v0.6.0** targets **A2A protocol 1.0 (v1.0.1 specification)** and follows

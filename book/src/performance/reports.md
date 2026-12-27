@@ -60,6 +60,27 @@ and resources from its fixture setup are included. Unsupported counters are
 `n/a`, not zero. Compare repeated substantial workloads and CPU-placement
 metadata before drawing conclusions from small differences.
 
+## v0.6.1 finite HTTP streaming
+
+Five interleaved C1 Release repetitions per comparison measured the internal
+one-write finite SSE path against the preceding paired-write implementation
+and a synchronous control. These measurements used the evidence SUT and its
+opt-in fixture.
+
+| Runner | HTTP+JSON throughput gain over paired writes | JSON-RPC throughput gain over paired writes | HTTP+JSON / JSON-RPC throughput relative to sync |
+|---|---:|---:|---:|
+| AMD EPYC 7763 | 23.5% | 16.8% | 0.836× / 0.777× |
+| Intel Xeon 6975P-C | 20.2% | 14.6% | 0.741× / 0.731× |
+
+Both runners showed a gain over paired writes. Only the AMD comparison reached
+0.75× synchronous throughput on both bindings. The Intel C2048 comparison
+measured median throughput changes from −2.5% to +1.6% across four workloads
+and held peak async server threads at 19. Read the raw artifacts for
+concurrency validity and resource counters.
+[AMD comparison](https://github.com/MisterVVP/a2a-cpp/actions/runs/50244638827/artifacts/17203918322) ·
+[Intel comparison](https://github.com/MisterVVP/a2a-cpp/actions/runs/50262183776/artifacts/17210663800) ·
+[C2048 guardrails](https://github.com/MisterVVP/a2a-cpp/actions/runs/50262183776/artifacts/17212870844)
+
 ## Google Benchmark trends
 
 The CI benchmark job keeps the existing hard threshold check and records

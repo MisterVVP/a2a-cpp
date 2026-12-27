@@ -47,7 +47,7 @@ choose a different limit.
 
 ## Build the SDK for an individual Job Application run
 
-Both tutorials link the v0.6.0 SDK through the installed CMake package and use
+Both tutorials link the v0.6.1 SDK through the installed CMake package and use
 synchronous HTTP+JSON APIs from the default build. The native Job Application
 Assistant uses the following install prefix:
 

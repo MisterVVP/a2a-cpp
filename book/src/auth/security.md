@@ -39,7 +39,7 @@ store filters/projections or return `nullopt` for an empty scope. Retain fields
 needed by `CanAccessTask`; defaults preserve full tasks. The dispatcher retains
 one bounded batch and one page of IDs. Exact counts still inspect all matching
 tasks and may decode protobuf blobs before projection; bounded internal scans
-skip redundant backend counts. In v0.6.0 development, listings use versioned
+skip redundant backend counts. Since v0.6.0, listings use versioned
 cursors and descending update-time ordering. See the
 [ListTasks contract](../server/list-tasks-pagination.md) for live traversal
 consistency, legacy-token compatibility and migration requirements.

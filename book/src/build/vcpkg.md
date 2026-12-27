@@ -123,7 +123,7 @@ The repository includes an overlay port at `vcpkg-overlay-ports/a2a-cpp`. A down
 ```json
 {
   "name": "my-a2a-app",
-  "version-string": "0.6.0",
+  "version-string": "0.6.1",
   "dependencies": [
     "a2a-cpp"
   ],
@@ -150,7 +150,7 @@ The repository includes an overlay port at `vcpkg-overlay-ports/a2a-cpp`. A down
 Then configure the application with the vcpkg toolchain file on the first CMake configure and use the installed CMake package:
 
 ```cmake
-find_package(a2a_cpp 0.6.0 EXACT CONFIG REQUIRED)
+find_package(a2a_cpp 0.6.1 EXACT CONFIG REQUIRED)
 target_link_libraries(my_a2a_app PRIVATE a2a::client a2a::server a2a::core)
 ```
 
@@ -201,7 +201,7 @@ The overlay port exposes a `postgres-store` feature. Enable it in manifest mode 
 ```json
 {
   "name": "my-a2a-app",
-  "version-string": "0.6.0",
+  "version-string": "0.6.1",
   "dependencies": [
     {
       "name": "a2a-cpp",

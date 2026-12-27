@@ -9,7 +9,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 include(FetchContent)
 
 set(A2A_CPP_GIT_REPOSITORY "https://github.com/MisterVVP/a2a-cpp.git" CACHE STRING "a2a-cpp Git repository")
-set(A2A_CPP_GIT_TAG "release/v0.6.0" CACHE STRING "a2a-cpp Git tag, branch, or commit")
+set(A2A_CPP_GIT_TAG "release/v0.6.1" CACHE STRING "a2a-cpp Git tag, branch, or commit")
 set(A2A_EXAMPLE_APP "hello_agent" CACHE STRING "Example app to build")
 set(A2A_EXAMPLE_APPS "" CACHE STRING "List of example apps to build and smoke-test together")
 
