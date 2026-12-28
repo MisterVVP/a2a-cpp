@@ -7,6 +7,7 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -46,15 +47,12 @@ class JsonRpcServerTransport final {
     google::protobuf::Value value_;
   };
 
-  [[nodiscard]] static core::Result<std::string> SerializeSuccessEnvelope(const ResponseId& id,
-                                                                          const google::protobuf::Value& result);
-  [[nodiscard]] static core::Result<google::protobuf::Value> SerializeDispatchResult(DispatcherOperation operation,
-                                                                                     const DispatchResponse& response);
+  [[nodiscard]] static core::Result<std::string> SerializeDispatchResult(DispatcherOperation operation,
+                                                                         const DispatchResponse& response);
   [[nodiscard]] static HttpServerResponse BuildErrorResponse(int json_rpc_code, std::string_view message,
                                                              const ResponseId& id,
                                                              const std::optional<core::Error>& error, int http_status);
-  [[nodiscard]] static HttpServerResponse BuildSuccessResponse(const ResponseId& id,
-                                                               const google::protobuf::Value& result,
+  [[nodiscard]] static HttpServerResponse BuildSuccessResponse(const ResponseId& id, std::string_view result_json,
                                                                const std::vector<std::string>& activated_extensions);
 
   [[nodiscard]] static core::Result<HttpServerResponse> Complete(const ResponseId& id, DispatcherOperation operation,

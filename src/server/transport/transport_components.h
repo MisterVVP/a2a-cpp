@@ -93,7 +93,7 @@ struct JsonRpcEnvelope final {
 
 [[nodiscard]] core::Result<JsonRpcEnvelope> ParseJsonRpcEnvelope(std::string_view body);
 [[nodiscard]] core::Result<std::string> SerializeJsonRpcSuccessEnvelope(const google::protobuf::Value& id,
-                                                                        const google::protobuf::Value& result);
+                                                                        std::string_view result_json);
 
 [[nodiscard]] core::Result<void> ParseRestQueryString(std::string_view query,
                                                       std::unordered_map<std::string, std::string>* query_params);

@@ -9,7 +9,7 @@
 namespace {
 
 inline constexpr std::string_view kSendBody =
-    R"({"jsonrpc":"2.0","id":"req-1","method":"message/send","params":{"message":{"messageId":"message-bench-1","taskId":"task-bench-1","contextId":"context-bench-1","role":"ROLE_USER","parts":[{"text":"hello benchmark","mediaType":"text/plain"}]}}})";
+    R"({"jsonrpc":"2.0","id":"req-1","method":"SendMessage","params":{"message":{"messageId":"message-bench-1","taskId":"task-bench-1","contextId":"context-bench-1","role":"ROLE_USER","parts":[{"text":"hello benchmark","mediaType":"text/plain"}]}}})";
 inline constexpr std::string_view kGetBody =
     R"({"jsonrpc":"2.0","id":"req-2","method":"tasks/get","params":{"id":"task-bench-1"}})";
 inline constexpr std::string_view kListBody =
@@ -31,7 +31,7 @@ struct JsonRpcFixture final {
 void RunJsonRpcBenchmark(benchmark::State& state, std::string_view body) {
   JsonRpcFixture fixture;
   const auto request = a2a::bench::BuildHttpRequest("POST", "/rpc", std::string(body));
-  for (auto _ : state) {
+  for ([[maybe_unused]] auto iteration : state) {
     auto response = fixture.transport.Handle(request);
     benchmark::DoNotOptimize(response);
   }
@@ -62,7 +62,7 @@ void BM_JsonRpcTransport_SuccessEnvelope(benchmark::State& state) { RunJsonRpcBe
 BENCHMARK(BM_JsonRpcTransport_SuccessEnvelope);
 
 void BM_JsonRpcEnvelope_ParseOnly(benchmark::State& state) {
-  for (auto _ : state) {
+  for ([[maybe_unused]] auto iteration : state) {
     auto envelope = a2a::server::internal::ParseJsonRpcEnvelope(kGetBody);
     benchmark::DoNotOptimize(envelope);
   }
@@ -72,13 +72,14 @@ BENCHMARK(BM_JsonRpcEnvelope_ParseOnly);
 void BM_JsonRpcEnvelope_SerializeOnly(benchmark::State& state) {
   google::protobuf::Value id;
   id.set_string_value(std::string(kResponseId));
-  google::protobuf::Value result;
   const auto task_json = a2a::core::MessageToJson(a2a::bench::BuildTask());
-  if (task_json.ok()) {
-    benchmark::DoNotOptimize(a2a::core::JsonToMessage(task_json.value(), result.mutable_struct_value()));
+  if (!task_json.ok()) {
+    state.SkipWithError(std::string(task_json.error().message()));
+    return;
   }
-  for (auto _ : state) {
-    auto envelope = a2a::server::internal::SerializeJsonRpcSuccessEnvelope(id, result);
+  const std::string_view result_json = task_json.value();
+  for ([[maybe_unused]] auto iteration : state) {
+    auto envelope = a2a::server::internal::SerializeJsonRpcSuccessEnvelope(id, result_json);
     benchmark::DoNotOptimize(envelope);
   }
 }
