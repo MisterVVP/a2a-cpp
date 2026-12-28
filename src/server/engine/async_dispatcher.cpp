@@ -511,7 +511,6 @@ struct AsyncDispatcher::State final {
       lane.queued_work.emplace_back(call);
       return;
     }
-    // The posted handler carries the first call. Only followers need the queue.
     boost::asio::post(lane.worker, [state, call] {
       Start(call, state);
       DrainWork(state, call->lane, kMaxStartBatch - 1);
