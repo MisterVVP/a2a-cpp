@@ -11,6 +11,12 @@ This document defines repository-wide C++ implementation conventions for maintai
 - Treat clang-tidy's `readability-function-cognitive-complexity` threshold of **25** as a hard limit for every function, including test bodies and test helpers; split logic before committing rather than suppressing the check.
 - Validate external inputs at boundaries and return structured errors.
 
+## File and type organization
+- Give each file a cohesive responsibility. Separate concerns such as scheduling, protocol adaptation, and streaming when they can be understood and changed independently. Keep tightly coupled logic together.
+- Keep type declarations focused on interfaces and state. Move substantial implementation bodies into `.cpp` files and keep internal type declarations in private headers shared only by their consumers.
+- Define internal types in dependency order where practical. Use forward declarations for intentional opaque interfaces or when types must refer to one another through pointers or references.
+- Preserve request-path costs when splitting code. Keep small hot-path operations visible to the compiler when inlining matters, and measure changes that could affect allocation, locking, or scheduling.
+
 ## Performance-focused guidelines
 - Avoid unnecessary allocations/copies in hot paths.
 - Prefer pre-sizing (`reserve`) for strings/vectors when estimated size is known.
