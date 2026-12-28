@@ -3,6 +3,7 @@
 
 #include "a2a/server/engine/async_dispatcher.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <boost/asio/bind_cancellation_slot.hpp>
@@ -506,26 +507,33 @@ struct AsyncDispatcher::State final {
   static void QueueStart(const std::shared_ptr<State>& state, const std::shared_ptr<Call>& call) {
     auto& lane = call->lane;
     std::lock_guard lock(lane.work_mutex);
-    if (!lane.drain_scheduled) {
-      boost::asio::post(lane.worker, [state, &lane] { DrainWork(state, lane); });
-      lane.drain_scheduled = true;
+    if (lane.drain_scheduled) {
+      lane.queued_work.emplace_back(call);
+      return;
     }
-    lane.queued_work.emplace_back(call);
+    // The posted handler carries the first call. Only followers need the queue.
+    boost::asio::post(lane.worker, [state, call] {
+      Start(call, state);
+      DrainWork(state, call->lane, kMaxStartBatch - 1);
+    });
+    lane.drain_scheduled = true;
   }
 
-  static void DrainWork(const std::shared_ptr<State>& state, Lane& lane) {
-    std::array<QueuedWork, kMaxStartBatch> batch;
-    std::size_t size = 0;
-    bool more = false;
-    {
-      std::lock_guard lock(lane.work_mutex);
-      while (size < batch.size() && !lane.queued_work.empty()) {
-        batch[size++] = std::move(lane.queued_work.front());
-        lane.queued_work.pop_front();
-      }
-      more = !lane.queued_work.empty();
-      lane.drain_scheduled = more;
+  static void DrainWork(const std::shared_ptr<State>& state, Lane& lane, std::size_t limit) {
+    std::unique_lock lock(lane.work_mutex);
+    if (lane.queued_work.empty()) {
+      lane.drain_scheduled = false;
+      return;
     }
+    std::array<QueuedWork, kMaxStartBatch> batch;
+    const auto size = std::min(limit, lane.queued_work.size());
+    for (std::size_t index = 0; index < size; ++index) {
+      batch[index] = std::move(lane.queued_work.front());
+      lane.queued_work.pop_front();
+    }
+    const bool more = !lane.queued_work.empty();
+    lane.drain_scheduled = more;
+    lock.unlock();
     for (std::size_t index = 0; index < size; ++index) {
       auto& work = batch[index];
       if (const auto* call = std::get_if<std::shared_ptr<Call>>(&work)) {
@@ -535,7 +543,7 @@ struct AsyncDispatcher::State final {
       }
     }
     if (more) {
-      boost::asio::post(lane.worker, [state, &lane] { DrainWork(state, lane); });
+      boost::asio::post(lane.worker, [state, &lane] { DrainWork(state, lane, kMaxStartBatch); });
     }
   }
 

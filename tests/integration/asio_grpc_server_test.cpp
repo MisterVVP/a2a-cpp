@@ -6,6 +6,7 @@
 #include <atomic>
 #include <barrier>
 #include <chrono>
+#include <cstdint>
 #include <exception>
 #include <future>
 #include <memory>
@@ -258,11 +259,19 @@ void ExpectQueuedReplies(const std::vector<std::shared_ptr<GrpcReply>>& replies)
   EXPECT_EQ(rejections, 1);
 }
 
-TEST(AsioGrpcServer, QueuedGetTasksRespectAdmissionAndDrainAfterCancellation) {
+enum class AdmissionLimit : std::uint8_t { kInFlight, kPending };
+
+class AsioGrpcAdmissionLimit : public testing::TestWithParam<AdmissionLimit> {};
+
+TEST_P(AsioGrpcAdmissionLimit, QueuedGetTasksRespectAdmissionAndDrainAfterCancellation) {
   auto gate = std::make_shared<FirstDispatchGate>();
   auto entered = gate->started.get_future();
   AsyncDispatcherOptions execution;
-  execution.max_in_flight = kQueuedRequests;
+  if (GetParam() == AdmissionLimit::kInFlight) {
+    execution.max_in_flight = kQueuedRequests;
+  } else {
+    execution.max_pending = kQueuedRequests;
+  }
   execution.interceptors.push_back(gate);
   AsioGrpcServer server(CoroutineBehavior::kImmediate, BatchedGetTaskOptions(), std::move(execution),
                         {.threads = kSingleWorker});
@@ -284,6 +293,27 @@ TEST(AsioGrpcServer, QueuedGetTasksRespectAdmissionAndDrainAfterCancellation) {
   ExpectQueuedReplies(replies);
   ExpectSuccessfulReply(server.GetTask());
 }
+
+INSTANTIATE_TEST_SUITE_P(AdmissionLimits, AsioGrpcAdmissionLimit,
+                         testing::Values(AdmissionLimit::kInFlight, AdmissionLimit::kPending));
+
+TEST(AsioGrpcServer, BatchedGetTaskDeadlineSkipsApplicationAfterDispatchGate) {
+  auto gate = std::make_shared<FirstDispatchGate>();
+  auto entered = gate->started.get_future();
+  AsyncDispatcherOptions execution;
+  execution.interceptors.push_back(gate);
+  AsioGrpcServer server(CoroutineBehavior::kImmediate, BatchedGetTaskOptions(), std::move(execution),
+                        {.threads = kSingleWorker});
+  ASSERT_TRUE(server.Ready());
+  const auto expired = server.GetTask(/*deadline=*/true);
+  EXPECT_EQ(entered.wait_for(kCoroutineWait), std::future_status::ready);
+  EXPECT_EQ(AsioGrpcServer::Receive(expired).error_code(), ::grpc::StatusCode::DEADLINE_EXCEEDED);
+  gate->release.set_value();
+
+  ExpectSuccessfulReply(server.GetTask());
+  EXPECT_EQ(server.application->started.load(), 1);
+}
+
 TEST_P(AsioGrpcWorkerCount, ConcurrentCompletionAndCancellationKeepFramesAlive) {
   AsioGrpcServer server(CoroutineBehavior::kWait, BatchedGetTaskOptions(), {}, {.threads = GetParam()});
   ASSERT_TRUE(server.Ready());
