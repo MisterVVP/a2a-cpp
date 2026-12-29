@@ -65,7 +65,7 @@ core::Result<void> InMemoryTaskStore::TouchTask(std::size_t index) {
   const auto& id = ordered_tasks_[index].id();
   if (index == updated_at_.size()) {
     const auto now = std::max(std::int64_t{0}, update_clock_());
-    update_order_.insert({.updated_at = now, .task_id = id});
+    update_order_.emplace(ListTaskCursor{.updated_at = now, .task_id = id}, index);
     updated_at_.push_back(now);
     return {};
   }
@@ -74,7 +74,7 @@ core::Result<void> InMemoryTaskStore::TouchTask(std::size_t index) {
   }
   const auto next_time = std::max(updated_at_[index] + 1, update_clock_());
   auto node = update_order_.extract({.updated_at = updated_at_[index], .task_id = id});
-  node.value().updated_at = next_time;
+  node.key().updated_at = next_time;
   update_order_.insert(std::move(node));
   updated_at_[index] = next_time;
   return {};
@@ -202,7 +202,7 @@ core::Result<ListTasksResponse> InMemoryTaskStore::List(const ListTasksRequest& 
     it = update_order_.upper_bound(*boundary);
   }
   for (; it != update_order_.end(); ++it) {
-    const auto& task = ordered_tasks_[task_indices_.at(it->task_id)];
+    const auto& task = ordered_tasks_[it->second];
     if (!MatchesListFilters(task, request)) {
       continue;
     }
@@ -211,7 +211,7 @@ core::Result<ListTasksResponse> InMemoryTaskStore::List(const ListTasksRequest& 
       break;
     }
     response.tasks.push_back(ProjectTaskForList(task, request.include_artifacts, request.history_length));
-    response.task_cursors.push_back(*it);
+    response.task_cursors.push_back(it->first);
   }
   response.page_size = response.tasks.size();
   return response;

@@ -6,10 +6,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <shared_mutex>
 #include <string>
 #include <string_view>
@@ -75,7 +75,7 @@ class InMemoryTaskStore final : public TaskStore {
   [[nodiscard]] core::Result<void> TouchTask(std::size_t index);
   UpdateClock update_clock_;
   std::vector<std::int64_t> updated_at_;
-  std::set<ListTaskCursor, CursorOrder> update_order_;
+  std::map<ListTaskCursor, std::size_t, CursorOrder> update_order_;
 
   mutable std::shared_mutex mutex_;
   std::shared_ptr<HistoryTelemetrySink> telemetry_sink_;
