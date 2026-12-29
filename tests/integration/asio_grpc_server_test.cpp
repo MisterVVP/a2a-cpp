@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Vladimir Pavlov <mistervvp@outlook.com> (https://github.com/MisterVVP)
 
+#include <grpcpp/server_context.h>
+#include <grpcpp/support/server_interceptor.h>
 #include <gtest/gtest.h>
 
 #include <atomic>
@@ -60,6 +62,25 @@ class FirstDispatchGate final : public ServerInterceptor {
   std::atomic_flag entered_;
 };
 
+using GrpcDeadline = std::chrono::system_clock::time_point;
+
+class ServerDeadlineCapture final : public ::grpc::experimental::ServerInterceptorFactoryInterface {
+ public:
+  explicit ServerDeadlineCapture(std::promise<GrpcDeadline>& observed) : observed_(observed) {}
+
+  ::grpc::experimental::Interceptor* CreateServerInterceptor(::grpc::experimental::ServerRpcInfo* rpc) override {
+    const auto deadline = rpc->server_context()->deadline();
+    if (deadline != GrpcDeadline::max() && !captured_.test_and_set()) {
+      observed_.set_value(deadline);
+    }
+    return nullptr;
+  }
+
+ private:
+  std::promise<GrpcDeadline>& observed_;
+  std::atomic_flag captured_;
+};
+
 struct GrpcReply final {
   ::grpc::ClientContext context;
   lf::a2a::v1::GetTaskRequest request;
@@ -72,11 +93,17 @@ class AsioGrpcServer final {
  public:
   explicit AsioGrpcServer(CoroutineBehavior behavior = CoroutineBehavior::kImmediate,
                           ServerBindingsOptions options = {}, AsyncDispatcherOptions execution = {},
-                          AsyncRuntimeOptions runtime = {})
+                          AsyncRuntimeOptions runtime = {},
+                          std::unique_ptr<::grpc::experimental::ServerInterceptorFactoryInterface> interceptor = {})
       : application(std::make_shared<CoroutineBackend>(behavior)),
         runtime_(application, std::move(execution), runtime),
         service_(runtime_.dispatcher(), lf::a2a::v1::AgentCard{}, std::move(options)) {
     ::grpc::ServerBuilder builder;
+    if (interceptor != nullptr) {
+      std::vector<std::unique_ptr<::grpc::experimental::ServerInterceptorFactoryInterface>> interceptors;
+      interceptors.push_back(std::move(interceptor));
+      builder.experimental().SetInterceptorCreators(std::move(interceptors));
+    }
     builder.AddListeningPort(kLoopbackBind, ::grpc::InsecureServerCredentials(), &port_);
     builder.RegisterService(&service_.grpc_service());
     server_ = builder.BuildAndStart();
@@ -298,16 +325,23 @@ INSTANTIATE_TEST_SUITE_P(AdmissionLimits, AsioGrpcAdmissionLimit,
                          testing::Values(AdmissionLimit::kInFlight, AdmissionLimit::kPending));
 
 TEST(AsioGrpcServer, BatchedGetTaskDeadlineSkipsApplicationAfterDispatchGate) {
+  std::promise<GrpcDeadline> server_deadline;
+  auto observed_deadline = server_deadline.get_future();
   auto gate = std::make_shared<FirstDispatchGate>();
   auto entered = gate->started.get_future();
   AsyncDispatcherOptions execution;
   execution.interceptors.push_back(gate);
   AsioGrpcServer server(CoroutineBehavior::kImmediate, BatchedGetTaskOptions(), std::move(execution),
-                        {.threads = kSingleWorker});
+                        {.threads = kSingleWorker}, std::make_unique<ServerDeadlineCapture>(server_deadline));
   ASSERT_TRUE(server.Ready());
   const auto expired = server.GetTask(/*deadline=*/true);
   EXPECT_EQ(entered.wait_for(kCoroutineWait), std::future_status::ready);
   EXPECT_EQ(AsioGrpcServer::Receive(expired).error_code(), ::grpc::StatusCode::DEADLINE_EXCEEDED);
+  const auto deadline_status = observed_deadline.wait_for(kCoroutineWait);
+  EXPECT_EQ(deadline_status, std::future_status::ready);
+  if (deadline_status == std::future_status::ready) {
+    std::this_thread::sleep_until(observed_deadline.get());
+  }
   gate->release.set_value();
 
   ExpectSuccessfulReply(server.GetTask());

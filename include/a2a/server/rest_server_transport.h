@@ -70,9 +70,6 @@ class RestServerTransport final {
   [[nodiscard]] core::Result<HttpServerResponse> HandleAgentCard(const HttpServerRequest& request) const;
   [[nodiscard]] core::Result<PreparedResponse<HttpServerResponse>> PrepareExtendedAgentCard(
       const HttpServerRequest& request, std::string_view tenant) const;
-  [[nodiscard]] static HttpServerResponse ToHttpResponse(const RestResponse& response,
-                                                         const std::vector<std::string>& activated_extensions);
-
   Dispatcher* dispatcher_ = nullptr;
   RestTransport transport_;
   lf::a2a::v1::AgentCard agent_card_;

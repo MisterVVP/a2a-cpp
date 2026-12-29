@@ -188,7 +188,10 @@ void ApplyArtifactProjection(lf::a2a::v1::Task* task, bool include_artifacts) {
 
 lf::a2a::v1::Task ProjectTaskForList(const lf::a2a::v1::Task& task, bool include_artifacts,
                                      std::optional<std::size_t> history_length) {
-  if (include_artifacts && !history_length.has_value()) {
+  const auto history_size = static_cast<std::size_t>(task.history_size());
+  const auto retained_history_size = std::min(history_length.value_or(history_size), history_size);
+  const bool keep_history = retained_history_size == history_size;
+  if (keep_history && (include_artifacts || task.artifacts().empty())) {
     return task;
   }
 
@@ -203,7 +206,7 @@ lf::a2a::v1::Task ProjectTaskForList(const lf::a2a::v1::Task& task, bool include
     *projected.mutable_artifacts() = task.artifacts();
   }
 
-  if (!history_length.has_value()) {
+  if (keep_history) {
     *projected.mutable_history() = task.history();
     if (task.has_metadata()) {
       *projected.mutable_metadata() = task.metadata();
@@ -211,8 +214,6 @@ lf::a2a::v1::Task ProjectTaskForList(const lf::a2a::v1::Task& task, bool include
     return projected;
   }
 
-  const auto history_size = static_cast<std::size_t>(task.history_size());
-  const std::size_t retained_history_size = std::min(*history_length, history_size);
   projected.mutable_history()->Reserve(static_cast<int>(retained_history_size));
   const std::size_t first_history_index = history_size - retained_history_size;
   for (std::size_t index = first_history_index; index < history_size; ++index) {

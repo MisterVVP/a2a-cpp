@@ -414,8 +414,8 @@ core::Result<PreparedResponse<HttpServerResponse>> RestServerTransport::Prepare(
   const std::string_view query =
       query_start == std::string::npos ? std::string_view{} : std::string_view(request.target).substr(query_start + 1);
   const bool is_base_path_extended_agent_card =
-      options_.rest_api_base_path != kRootPath &&
-      path == options_.rest_api_base_path + std::string(core::protocol_paths::kExtendedAgentCard);
+      options_.rest_api_base_path != kRootPath && path.starts_with(options_.rest_api_base_path) &&
+      path.substr(options_.rest_api_base_path.size()) == core::protocol_paths::kExtendedAgentCard;
 
   if (path == core::protocol_paths::kAgentCard) {
     const auto extended_view = HasExtendedAgentCardView(query);
@@ -463,7 +463,8 @@ core::Result<PreparedResponse<HttpServerResponse>> RestServerTransport::Prepare(
     return prepared.error();
   }
   if (auto* response = std::get_if<RestResponse>(&prepared.value())) {
-    return PreparedResponse<HttpServerResponse>(ToHttpResponse(*response, extensions.value()));
+    return PreparedResponse<HttpServerResponse>(
+        internal::BuildRestHttpResponse(std::move(*response), extensions.value()));
   }
   auto plan = std::get<PreparedDispatch<RestResponse>>(std::move(prepared.value()));
   return PreparedResponse<HttpServerResponse>(PreparedDispatch<HttpServerResponse>{
@@ -475,7 +476,7 @@ core::Result<PreparedResponse<HttpServerResponse>> RestServerTransport::Prepare(
         if (!response.ok()) {
           return response.error();
         }
-        return ToHttpResponse(response.value(), extensions);
+        return internal::BuildRestHttpResponse(std::move(response.value()), extensions);
       },
       .encode_event = std::move(plan.encode_event),
       .encode_error = std::move(plan.encode_error)});
@@ -501,14 +502,15 @@ core::Result<HttpServerResponse> RestServerTransport::Handle(const HttpServerReq
 }
 
 core::Result<RestRequest> RestServerTransport::BuildRestRequest(const HttpServerRequest& request) const {
-  const auto query_start = request.target.find('?');
-  std::string path = query_start == std::string::npos ? request.target : request.target.substr(0, query_start);
+  const std::string_view target = request.target;
+  const auto query_start = target.find('?');
+  auto path = target.substr(0, query_start);
 
   if (!options_.rest_api_base_path.empty() && options_.rest_api_base_path != kRootPath) {
     if (!path.starts_with(options_.rest_api_base_path)) {
       return core::Error::Validation(kMismatchedBasePathMessage);
     }
-    path = path.substr(options_.rest_api_base_path.size());
+    path.remove_prefix(options_.rest_api_base_path.size());
     if (path.empty()) {
       path = kRootPath;
     }
@@ -516,12 +518,11 @@ core::Result<RestRequest> RestServerTransport::BuildRestRequest(const HttpServer
 
   RestRequest rest_request;
   rest_request.method = request.method;
-  rest_request.path = std::move(path);
+  rest_request.path = path;
   rest_request.body = request.body;
   rest_request.headers = request.headers;
-  if (query_start != std::string::npos) {
-    const auto parsed = internal::ParseRestQueryString(std::string_view(request.target).substr(query_start + 1),
-                                                       &rest_request.query_params);
+  if (query_start != std::string_view::npos) {
+    const auto parsed = internal::ParseRestQueryString(target.substr(query_start + 1), &rest_request.query_params);
     if (!parsed.ok()) {
       return parsed.error();
     }
@@ -614,14 +615,13 @@ core::Result<PreparedResponse<HttpServerResponse>> RestServerTransport::PrepareE
       .encode_event = {}});
 }
 
-HttpServerResponse RestServerTransport::ToHttpResponse(const RestResponse& response,
-                                                       const std::vector<std::string>& activated_extensions) {
-  return internal::BuildRestHttpResponse(response, activated_extensions);
-}
-
-HttpServerResponse internal::BuildRestHttpResponse(const RestResponse& response,
+HttpServerResponse internal::BuildRestHttpResponse(RestResponse response,
                                                    const std::vector<std::string>& activated_extensions) {
-  return HttpServerResponseBuilder::FromRestResponse(response)
+  return HttpServerResponseBuilder::FromHttpResponse({.status_code = response.http_status,
+                                                      .headers = std::move(response.headers),
+                                                      .body = std::move(response.body),
+                                                      .stream_writer = std::move(response.stream_writer),
+                                                      .stream_kind = response.stream_kind})
       .WithA2aVersion()
       .WithActivatedExtensions(activated_extensions)
       .Build();
