@@ -15,6 +15,7 @@
 #include <string_view>
 
 #include "a2a/core/agent_card/agent_card_provider.h"
+#include "a2a/core/json_rpc.h"
 #include "a2a/core/protocol_errors.h"
 #include "a2a/core/protojson.h"
 #include "a2a/core/task_states.h"
@@ -37,6 +38,9 @@ constexpr std::string_view kFiniteStreamErrorRequestId = "req-stream-error";
 constexpr std::string_view kStreamingTaskId = "task-stream";
 constexpr std::string_view kJsonRpcErrorMemberJson = R"("error")";
 constexpr std::string_view kFlatPayloadSerializationErrorCode = "-32700";
+constexpr std::string_view kFlatGetTaskRequestBody =
+    R"({"jsonrpc":"2.0","id":"request-\"line\\break","method":"a2a.getTask",)"
+    R"("params":{"id":"task-\"with\\escapes","historyLength":7,"unknownField":"ignored"}})";
 constexpr std::array<std::string_view, 3> kDuplicateFlatGetTaskBodies = {
     R"({"jsonrpc":"2.0","id":"req-flat-alias","method":"a2a.getTask","params":{"id":"task-flat-alias","historyLength":7,"history_length":8}})",
     R"({"jsonrpc":"2.0","id":"req-flat-alias","method":"a2a.getTask","params":{"id":"task-flat-alias","history_length":8,"historyLength":7}})",
@@ -304,20 +308,27 @@ TEST(JsonRpcServerTransportTest, HandlesSendMessageEnvelope) {
 }
 
 TEST(JsonRpcServerTransportTest, ParsesFlatGetTaskPayloadWithoutChangingUnknownFieldSemantics) {
-  constexpr std::string_view kExpectedTaskId = "task-flat-payload";
+  constexpr std::string_view kExpectedTaskId = R"(task-"with\escapes)";
   constexpr std::int32_t kExpectedHistoryLength = 7;
   JsonRpcEchoExecutor executor;
   a2a::server::Dispatcher dispatcher(&executor);
   a2a::server::JsonRpcServerTransport server(&dispatcher,
                                              {.rpc_path = std::string(kRpcPath), .required_extensions = {}});
 
-  const auto response = server.Handle(BuildJsonRpcRequest(
-      R"({"jsonrpc":"2.0","id":"req-flat","method":"a2a.getTask","params":{"id":"task-flat-payload","historyLength":7,"unknownField":"ignored"}})"));
+  const auto response = server.Handle(BuildJsonRpcRequest(std::string(kFlatGetTaskRequestBody)));
 
   ASSERT_TRUE(response.ok());
   EXPECT_EQ(response.value().status_code, kHttpOk);
   EXPECT_EQ(executor.last_get_task_id, kExpectedTaskId);
   EXPECT_EQ(executor.last_get_history_length, kExpectedHistoryLength);
+
+  google::protobuf::Struct envelope;
+  const auto parsed = a2a::core::JsonToMessage(response.value().body, &envelope);
+  ASSERT_TRUE(parsed.ok()) << parsed.error().message();
+  const auto id_member = std::string(a2a::core::json_rpc::kIdMemberName);
+  const auto result_member = std::string(a2a::core::json_rpc::kResultMemberName);
+  EXPECT_EQ(envelope.fields().at(id_member).string_value(), kEscapedRequestId);
+  EXPECT_EQ(envelope.fields().at(result_member).struct_value().fields().at(id_member).string_value(), kExpectedTaskId);
 }
 
 TEST(JsonRpcServerTransportTest, AcceptsQuotedFlatGetTaskIntegerField) {

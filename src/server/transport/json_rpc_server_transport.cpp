@@ -488,77 +488,6 @@ core::Result<DispatchRequest> BuildDispatchRequestFromMethod(std::string_view me
   return core::Error::Internal(kUnsupportedDispatchMessage);
 }
 
-core::Result<google::protobuf::Value> BuildJsonValueFromMessage(const google::protobuf::Message& message) {
-  const auto json = core::MessageToJson(message);
-  if (!json.ok()) {
-    return json.error();
-  }
-
-  google::protobuf::Value value;
-  const auto parsed = core::JsonToMessage(json.value(), &value);
-  if (!parsed.ok()) {
-    return parsed.error();
-  }
-  return value;
-}
-
-core::Result<std::string> BuildSuccessEnvelopeFromJson(const google::protobuf::Value& id,
-                                                       std::string_view result_json) {
-  const auto id_json = core::MessageToJson(id);
-  if (!id_json.ok()) {
-    return id_json.error();
-  }
-  std::string envelope;
-  envelope.reserve(id_json.value().size() + result_json.size() + kJsonRpcSuccessEnvelopeOverhead);
-  envelope.push_back('{');
-  envelope.push_back('"');
-  envelope.append(core::json_rpc::kVersionMemberName);
-  envelope.push_back('"');
-  envelope.push_back(':');
-  envelope.push_back('"');
-  envelope.append(core::json_rpc::kVersion);
-  envelope.push_back('"');
-  envelope.push_back(',');
-  envelope.push_back('"');
-  envelope.append(core::json_rpc::kIdMemberName);
-  envelope.push_back('"');
-  envelope.push_back(':');
-  envelope.append(id_json.value());
-  envelope.push_back(',');
-  envelope.push_back('"');
-  envelope.append(core::json_rpc::kResultMemberName);
-  envelope.push_back('"');
-  envelope.push_back(':');
-  envelope.append(result_json);
-  envelope.push_back('}');
-  return envelope;
-}
-
-core::Result<HttpServerResponse> BuildListTasksSuccessResponse(const DispatchResponse& dispatch,
-                                                               const google::protobuf::Value& id,
-                                                               const std::vector<std::string>& activated_extensions) {
-  const auto* payload = std::get_if<ListTasksResponse>(&dispatch.payload());
-  if (payload == nullptr) {
-    return InvalidJsonRpcResponsePayload(core::protocol_error_messages::kJsonRpcResponsePayloadMismatchForListTasks);
-  }
-  const auto result_json = SerializeListTasksResponse(*payload);
-  if (!result_json.ok()) {
-    return result_json.error();
-  }
-  const auto body = BuildSuccessEnvelopeFromJson(id, result_json.value());
-  if (!body.ok()) {
-    return body.error();
-  }
-  auto response = HttpServerResponseBuilder()
-                      .WithStatus(core::http::kStatusOk)
-                      .WithJsonContentType()
-                      .WithA2aVersion()
-                      .WithActivatedExtensions(activated_extensions)
-                      .Build();
-  response.body = body.value();
-  return response;
-}
-
 int HttpStatusFromError(const core::Error& error) {
   const int status = error.http_status().value_or(core::http::kStatusOk);
   if (status == core::http::kStatusUnauthorized || status == core::http::kStatusForbidden) {
@@ -701,7 +630,7 @@ core::Result<std::string> BuildJsonRpcErrorEnvelope(int json_rpc_code, std::stri
 }
 
 core::Result<std::string> BuildSseJsonRpcPrefix(const google::protobuf::Value& id) {
-  const auto envelope = BuildSuccessEnvelopeFromJson(id, {});
+  const auto envelope = internal::SerializeJsonRpcSuccessEnvelope(id, {});
   if (!envelope.ok()) {
     return envelope.error();
   }
@@ -1038,16 +967,6 @@ core::Result<HttpServerResponse> JsonRpcServerTransport::Complete(const Response
     return sse;
   }
 
-  if (operation == DispatcherOperation::kListTasks) {
-    const auto response = BuildListTasksSuccessResponse(dispatch.value(), id.value(), activated_extensions);
-    if (!response.ok()) {
-      const auto error = response.error().WithTransport(internal::transport_names::kJsonRpc);
-      return build_validated_error_response(JsonRpcCodeFromError(error), error.message(), id, error,
-                                            HttpStatusFromError(error));
-    }
-    return response.value();
-  }
-
   const auto result = SerializeDispatchResult(operation, dispatch.value());
   if (!result.ok()) {
     const auto tagged = result.error().WithTransport(internal::transport_names::kJsonRpc);
@@ -1106,8 +1025,8 @@ core::Result<internal::JsonRpcEnvelope> internal::ParseJsonRpcEnvelope(std::stri
       .id = core::internal::JsonToValue(id), .method = std::string(method), .params = std::move(params_json)};
 }
 
-core::Result<google::protobuf::Value> JsonRpcServerTransport::SerializeDispatchResult(
-    DispatcherOperation operation, const DispatchResponse& response) {
+core::Result<std::string> JsonRpcServerTransport::SerializeDispatchResult(DispatcherOperation operation,
+                                                                          const DispatchResponse& response) {
   switch (operation) {
     case DispatcherOperation::kSendMessage: {
       const auto* payload = std::get_if<lf::a2a::v1::SendMessageResponse>(&response.payload());
@@ -1115,7 +1034,7 @@ core::Result<google::protobuf::Value> JsonRpcServerTransport::SerializeDispatchR
         return InvalidJsonRpcResponsePayload(
             core::protocol_error_messages::kJsonRpcResponsePayloadMismatchForSendMessage);
       }
-      return BuildJsonValueFromMessage(*payload);
+      return core::MessageToJson(*payload);
     }
     case DispatcherOperation::kGetTask:
     case DispatcherOperation::kCancelTask: {
@@ -1123,7 +1042,7 @@ core::Result<google::protobuf::Value> JsonRpcServerTransport::SerializeDispatchR
       if (payload == nullptr) {
         return InvalidJsonRpcResponsePayload(core::protocol_error_messages::kJsonRpcResponsePayloadMismatchForTask);
       }
-      return BuildJsonValueFromMessage(*payload);
+      return core::MessageToJson(*payload);
     }
     case DispatcherOperation::kListTasks: {
       const auto* payload = std::get_if<ListTasksResponse>(&response.payload());
@@ -1131,16 +1050,7 @@ core::Result<google::protobuf::Value> JsonRpcServerTransport::SerializeDispatchR
         return InvalidJsonRpcResponsePayload(
             core::protocol_error_messages::kJsonRpcResponsePayloadMismatchForListTasks);
       }
-      const auto json = SerializeListTasksResponse(*payload);
-      if (!json.ok()) {
-        return json.error();
-      }
-      google::protobuf::Value value;
-      const auto parsed = core::JsonToMessage(json.value(), &value);
-      if (!parsed.ok()) {
-        return parsed.error();
-      }
-      return value;
+      return SerializeListTasksResponse(*payload);
     }
     case DispatcherOperation::kCreateTaskPushNotificationConfig:
     case DispatcherOperation::kGetTaskPushNotificationConfig: {
@@ -1149,7 +1059,7 @@ core::Result<google::protobuf::Value> JsonRpcServerTransport::SerializeDispatchR
         return InvalidJsonRpcResponsePayload(
             core::protocol_error_messages::kJsonRpcResponsePayloadMismatchForPushConfig);
       }
-      return BuildJsonValueFromMessage(*payload);
+      return core::MessageToJson(*payload);
     }
     case DispatcherOperation::kListTaskPushNotificationConfigs: {
       const auto* payload = std::get_if<lf::a2a::v1::ListTaskPushNotificationConfigsResponse>(&response.payload());
@@ -1157,19 +1067,20 @@ core::Result<google::protobuf::Value> JsonRpcServerTransport::SerializeDispatchR
         return InvalidJsonRpcResponsePayload(
             core::protocol_error_messages::kJsonRpcResponsePayloadMismatchForPushConfigList);
       }
-      return BuildJsonValueFromMessage(*payload);
+      return core::MessageToJson(*payload);
     }
-    case DispatcherOperation::kDeleteTaskPushNotificationConfig: {
-      google::protobuf::Value value;
-      value.mutable_struct_value();
-      return value;
-    }
+    case DispatcherOperation::kDeleteTaskPushNotificationConfig:
+      return std::string(kEmptyJsonObject);
     case DispatcherOperation::kGetExtendedAgentCard: {
       const auto* payload = std::get_if<lf::a2a::v1::AgentCard>(&response.payload());
       if (payload == nullptr) {
         return core::protocol_errors::InvalidAgentResponse(kExtendedCardPayloadMismatchMessage);
       }
-      return BuildAgentCardJsonValue(*payload, false);
+      const auto card = BuildNormalizedAgentCard(*payload, false);
+      if (!card.ok()) {
+        return card.error();
+      }
+      return core::MessageToJson(card.value());
     }
     case DispatcherOperation::kSendStreamingMessage:
     case DispatcherOperation::kSubscribeTask:
@@ -1179,25 +1090,39 @@ core::Result<google::protobuf::Value> JsonRpcServerTransport::SerializeDispatchR
   return core::protocol_errors::InvalidAgentResponse(kUnsupportedDispatchMessage);
 }
 
-core::Result<std::string> JsonRpcServerTransport::SerializeSuccessEnvelope(const ResponseId& id,
-                                                                           const google::protobuf::Value& result) {
-  return internal::SerializeJsonRpcSuccessEnvelope(id.value(), result);
-}
-
 core::Result<std::string> internal::SerializeJsonRpcSuccessEnvelope(const google::protobuf::Value& id,
-                                                                    const google::protobuf::Value& result) {
-  google::protobuf::Struct envelope;
-  auto* fields = envelope.mutable_fields();
-
-  (*fields)[std::string(core::json_rpc::kVersionMemberName)].set_string_value(std::string(core::json_rpc::kVersion));
-  (*fields)[std::string(core::json_rpc::kIdMemberName)] = id;
-  (*fields)[std::string(core::json_rpc::kResultMemberName)] = result;
-
-  return core::MessageToJson(envelope);
+                                                                    std::string_view result_json) {
+  const auto id_json = core::MessageToJson(id);
+  if (!id_json.ok()) {
+    return id_json.error();
+  }
+  std::string envelope;
+  envelope.reserve(id_json.value().size() + result_json.size() + kJsonRpcSuccessEnvelopeOverhead);
+  envelope.push_back('{');
+  envelope.push_back('"');
+  envelope.append(core::json_rpc::kVersionMemberName);
+  envelope.push_back('"');
+  envelope.push_back(':');
+  envelope.push_back('"');
+  envelope.append(core::json_rpc::kVersion);
+  envelope.push_back('"');
+  envelope.push_back(',');
+  envelope.push_back('"');
+  envelope.append(core::json_rpc::kIdMemberName);
+  envelope.push_back('"');
+  envelope.push_back(':');
+  envelope.append(id_json.value());
+  envelope.push_back(',');
+  envelope.push_back('"');
+  envelope.append(core::json_rpc::kResultMemberName);
+  envelope.push_back('"');
+  envelope.push_back(':');
+  envelope.append(result_json);
+  envelope.push_back('}');
+  return envelope;
 }
 
-HttpServerResponse JsonRpcServerTransport::BuildSuccessResponse(const ResponseId& id,
-                                                                const google::protobuf::Value& result,
+HttpServerResponse JsonRpcServerTransport::BuildSuccessResponse(const ResponseId& id, std::string_view result_json,
                                                                 const std::vector<std::string>& activated_extensions) {
   auto response = HttpServerResponseBuilder()
                       .WithStatus(core::http::kStatusOk)
@@ -1206,9 +1131,9 @@ HttpServerResponse JsonRpcServerTransport::BuildSuccessResponse(const ResponseId
                       .WithActivatedExtensions(activated_extensions)
                       .Build();
 
-  const auto body = SerializeSuccessEnvelope(id, result);
+  auto body = internal::SerializeJsonRpcSuccessEnvelope(id.value(), result_json);
   if (body.ok()) {
-    response.body = body.value();
+    response.body = std::move(body.value());
   } else {
     response.body = kResponseSerializationFailureBody;
     response.status_code = core::http::kStatusInternalServerError;
