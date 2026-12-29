@@ -97,7 +97,7 @@ struct JsonRpcEnvelope final {
 
 [[nodiscard]] core::Result<void> ParseRestQueryString(std::string_view query,
                                                       std::unordered_map<std::string, std::string>* query_params);
-[[nodiscard]] HttpServerResponse BuildRestHttpResponse(const RestResponse& response,
+[[nodiscard]] HttpServerResponse BuildRestHttpResponse(RestResponse response,
                                                        const std::vector<std::string>& activated_extensions);
 
 }  // namespace a2a::server::internal
