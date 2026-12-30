@@ -8,6 +8,13 @@ HTTP+JSON servers accept `application/a2a+json` and legacy `application/json`
 request envelopes, and use `application/a2a+json` in responses. Domain errors
 follow the A2A 1.0.1 HTTP and gRPC error bindings.
 
+## SDK v0.6.1
+
+The v0.6.1 patch uses the same protocol and transport coverage as v0.6.0.
+The [release PR checks](https://github.com/MisterVVP/a2a-cpp/pull/364/checks)
+record the TCK runs for its release candidate across synchronous and
+coroutine servers with both stores.
+
 ## Release validation snapshot
 
 For v0.5.2 release preparation, unmodified upstream TCK

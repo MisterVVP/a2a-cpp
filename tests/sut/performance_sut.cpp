@@ -32,6 +32,8 @@ constexpr auto kHttpConnectionEnvironment = "A2A_PERF_HTTP_CONNECTION_LIMIT";
 constexpr auto kDispatcherAdmissionEnvironment = "A2A_PERF_DISPATCHER_ADMISSION_LIMIT";
 constexpr auto kDispatcherPendingEnvironment = "A2A_PERF_DISPATCHER_PENDING_LIMIT";
 constexpr auto kDispatcherThreadsEnvironment = "A2A_PERF_DISPATCHER_THREADS";
+constexpr auto kBatchGetTaskEnvironment = "A2A_PERF_BATCH_GET_TASK";
+constexpr int kBatchGetTaskEnabled = 1;
 constexpr auto kHttpApplicationThreadsEnvironment = "A2A_PERF_HTTP_APPLICATION_THREADS";
 constexpr auto kHttpNetworkThreadsEnvironment = "A2A_PERF_HTTP_NETWORK_THREADS";
 constexpr auto kIngressEnvironment = "A2A_PERF_INGRESS";
@@ -170,7 +172,8 @@ int main(int argc, char** argv) noexcept {
              ingress == kSharedIngress ? a2a::tests::sut::SutIngress::kShared : a2a::tests::sut::SutIngress::kSeparate,
          .seed_pipeline_task = ReadLimit(kSeedPipelineEnvironment, kSeedPipelineEnabled) == kSeedPipelineEnabled,
          .report_topology = true,
-         .measurement_interceptor = admission});
+         .measurement_interceptor = admission,
+         .batch_get_task_dispatch = ReadLimit(kBatchGetTaskEnvironment, kBatchGetTaskEnabled) == kBatchGetTaskEnabled});
     if (admission) {
       admission->Report();
     }

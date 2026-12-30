@@ -35,9 +35,13 @@ or authorization error even if an application mistakenly ignores it.
 For events already available to a finite producer, await `WriteBatch` with up
 to `AsyncServerStreamSession::kMaxBatchEvents` owned events. Empty batches succeed.
 Success acknowledges transport consumption of every event in order. A failed
-batch can deliver a prefix. The dispatcher sends the first event immediately with
-its own transport write. Direct HTTP SSE can combine subsequent compact status updates
-within the output limit. Native gRPC advances the batch from its write callbacks
+batch can deliver a prefix. When a lone `SendStreamingMessage` request submits
+two compact status updates as its first batch, direct HTTP SSE can write the response
+headers and both HTTP chunks together. The server awaits socket consumption of the
+whole write. This requires both frames to fit the batch budget and the complete write
+to fit the output bound. Requests with a dispatcher deadline use sequential writes.
+For other batches the dispatcher sends the first event separately. Direct HTTP SSE
+can combine subsequent compact status updates within the output limit. Native gRPC advances the batch from its write callbacks
 with one write outstanding. The dispatcher falls back to sequential writes when
 other requests are active. Custom sinks default to sequential `Write` calls.
 Requests with a security policy use per-event authorization and writes. Use
@@ -147,18 +151,3 @@ The smoke test checks successful delivery and a fixed async worker bound. The
 p95 completion target is **10 ms** under an equivalent workload; latency is
 reported rather than enforced as a host-independent test assertion. Record the
 build configuration, toolchain and actual results when assessing that target.
-HTTP/SSE socket scheduling remains #270; this change adds no HTTP operation routes.
-
-A local Linux Debug comparison using GCC 15.3, gRPC 1.51.1 and Boost 1.92.0
-produced the following c64 results. Both modes delivered two events per stream
-with zero errors on the same three-CPU environment:
-
-| Mode | Application threads | Process threads before → pending | First-event p95 | Completion p95 |
-| --- | ---: | ---: | ---: | ---: |
-| Synchronous | 64 | 9 → 73 | 0.35 ms | 7.78 ms |
-| Coroutine | 2 | 12 → 12 | 0.33 ms | 2.71 ms |
-
-The coroutine result meets the 10 ms completion target for this workload. These
-single-run measurements include shared-runner scheduling and sequential client
-draining; they do not establish a general latency guarantee. Repeat the command
-with an optimized build when assessing deployment performance.

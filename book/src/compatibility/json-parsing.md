@@ -56,7 +56,7 @@ binding-specific error mapping. Protobuf numeric fallback receives original toke
 so rounding cannot make an invalid integer acceptable. Signing retains its own
 stricter JCS number policy and existing limits.
 
-## Validation and measurements
+## Validation and benchmarks
 
 The shared golden/parity fixtures exercise aliases, enums, int32/exponent limits,
 int64 precision, bytes, timestamps, metadata, nulls and oneofs. Existing transport,
@@ -66,33 +66,3 @@ Cross-binding scenarios include binary parts and null/list metadata.
 The parsing benchmarks include small messages, Agent Cards, task lists, SSE event
 messages, and a task with 256 additional history messages and a 16 KiB binary artifact. Client and
 server benchmarks measure binding processing separately from parser-only timing.
-One Linux sample compared `bed242d` with this migration using GCC 15.3,
-protobuf 3.21.12 and simdjson 3.12.3, Release builds with signing disabled, and
-identical Google Benchmark definitions. Values are median CPU microseconds from
-three repetitions with a 0.1-second minimum per repetition on a shared host.
-These are indicative measurements, rather than cross-platform guarantees.
-
-| Workload | Before (µs) | After (µs) |
-| --- | ---: | ---: |
-| Small SendMessage request | 12.78 | 1.43 |
-| Agent Card | 21.14 | 2.00 |
-| SSE StreamResponse payload | 21.20 | 3.84 |
-| Large task history/artifact (290,486 bytes) | 2,035.36 | 339.05 |
-| HTTP+JSON client ListTasks, 200 tasks | 638.64 | 629.12 |
-| JSON-RPC client ListTasks, 200 tasks | 876.59 | 621.81 |
-| JSON-RPC server GetTask, in-process binding/dispatch | 110.22 | 42.79 |
-
-A separate warmed allocation probe counted C++ `new`/`new[]` calls: small message
-305 → 10, Agent Card 487 → 25, SSE payload 479 → 60, large task 5,161 → 1,668,
-and mocked JSON-RPC GetTask 1,313 → 233. This excludes direct `malloc` calls and
-retained parser buffers. Whole-process peak RSS was approximately 13 MiB for both
-probe executables, so these results do not establish lower resident memory.
-
-The required network performance smoke check produced 54 result rows with zero
-errors. It is a correctness smoke check; parser-only and in-process timings do
-not establish network latency or throughput improvements. Full native validation
-passed 804 configured CTest checks with two expected TLS skips. Unmodified
-upstream TCK runs across all three transports and both stores each passed 249
-tests with 16 conditional skips and no failed assertions. Upstream reports
-80.9% mandatory / 80.0% overall compliance because 25 registry requirements have
-no executable fixtures; these gaps remain explicit in the PR validation report.

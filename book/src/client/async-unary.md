@@ -203,51 +203,9 @@ Sync mode uses one application caller per concurrency slot; async mode starts
 replacements from callbacks. Measurements include callback dispatch and periodic resource sampling.
 Do not compare these numbers to streaming or server coroutine benchmarks.
 
-### Local comparison
-
-A Linux x86-64 run used GCC 14, Release builds, libcurl 8.14, gRPC 1.51,
-1024 loopback `ListTasks` calls per case, and concurrency 1, 8 and 32. The SUT
-was freshly started with an empty in-memory task store for this comparison. The same candidate executable ran both modes;
-compilation and linting were paused during measurement. These short local runs
-illustrate dispatch costs and thread use, rather than predicting deployment
-capacity. All 18 network cases completed without errors.
-
-At concurrency 32:
-
-| Binding | Mode | Requests/s | p50 ms | p95 ms | Peak sampled threads | Peak sampled RSS MiB |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| gRPC | Sync | 14893 | 1.927 | 3.065 | 40 | 17.4 |
-| gRPC | Async | 14137 | 2.100 | 3.541 | 15 | 17.7 |
-| HTTP+JSON | Sync | 16058 | 1.283 | 2.670 | 37 | 15.2 |
-| HTTP+JSON | Async | 17782 | 1.482 | 3.751 | 10 | 14.7 |
-| JSON-RPC | Sync | 21488 | 1.150 | 3.215 | 37 | 16.3 |
-| JSON-RPC | Async | 19007 | 1.372 | 3.953 | 10 | 15.4 |
-
-At concurrency 8, sync/async throughput was 12366/10138 requests/s for gRPC,
-18043/14289 for HTTP+JSON and 19768/13919 for JSON-RPC. At concurrency 1,
-async dispatch increased p50 latency from 0.097 to 0.158 ms for gRPC,
-0.091 to 0.132 ms for HTTP+JSON and 0.127 to 0.147 ms for JSON-RPC. The shared
-completion pool adds fixed overhead at low concurrency. Async is useful for
-bounded application thread use; it does not guarantee higher throughput.
-Thread counts include application and native runtime threads. RSS was sampled
-externally from `/proc` every 5 ms and is approximate.
-
-The unchanged synchronous parsing benchmark was also built at release baseline
-`377375c` and at this implementation with identical Release configurations.
-Median CPU time over five samples of at least 0.1 seconds per case was:
-
-| Benchmark | Tasks | Baseline microseconds | Candidate microseconds | Change |
-| --- | ---: | ---: | ---: | ---: |
-| HTTP+JSON ListTasks | 1 | 4.691 | 4.643 | -1.0% |
-| HTTP+JSON ListTasks | 20 | 65.536 | 64.279 | -1.9% |
-| HTTP+JSON ListTasks | 200 | 659.550 | 679.125 | +3.0% |
-| JSON-RPC ListTasks | 1 | 9.320 | 9.626 | +3.3% |
-| JSON-RPC ListTasks | 20 | 74.198 | 72.289 | -2.6% |
-| JSON-RPC ListTasks | 200 | 681.697 | 651.229 | -4.5% |
-
-All six cases remain below the repository's absolute benchmark thresholds.
-Changes range from -4.5% to +3.3%; these short measurements include noise and do
-not establish a regression bound.
+Callback-driven concurrency bounds the number of application caller threads.
+Compare throughput and tail latency for your binding and workload before
+choosing the client execution mode.
 
 ## Implementation choices
 

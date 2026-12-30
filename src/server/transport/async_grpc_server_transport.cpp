@@ -288,7 +288,9 @@ struct AsyncGrpcServerTransport::State final {
   }
 
   State(std::shared_ptr<engine::AsyncDispatcher> target, GrpcServerTransportOptions options)
-      : dispatcher(std::move(target)), extensions(std::move(options.required_extensions)) {}
+      : dispatcher(std::move(target)),
+        extensions(std::move(options.required_extensions)),
+        batch_get_task_dispatch(options.batch_get_task_dispatch) {}
 
   template <typename Request, typename Response>
   ::grpc::ServerUnaryReactor* Start(::grpc::CallbackServerContext& context, const Request* request, Response* response,
@@ -310,13 +312,17 @@ struct AsyncGrpcServerTransport::State final {
     }
     auto* reactor = new Reactor<Response>(dispatcher, context, *response);
     reactor->call.extensions = std::move(metadata.value().activated_extensions);
+    using StartScheduling = engine::AsyncDispatcher::StartScheduling;
+    const auto scheduling = batch_get_task_dispatch && operation == DispatcherOperation::kGetTask
+                                ? StartScheduling::kBatched
+                                : StartScheduling::kPerCall;
     const auto admitted = dispatcher->DispatchImpl(
         std::move(routed.value()), std::move(metadata.value().request_context),
         [reactor](auto result, const RequestExecutionContext& execution) {
           reactor->Complete(std::move(result), execution);
         },
         SteadyDeadline(context.deadline()), nullptr, {},
-        [&](const auto& source) { reactor->call.Bind(source, shutdown.get_token()); });
+        [&](const auto& source) { reactor->call.Bind(source, shutdown.get_token()); }, scheduling);
     if (!admitted.ok()) {
       reactor->Finish(GrpcErrorStatus(admitted.error(), &context, reactor->call.extensions));
     }
@@ -325,6 +331,7 @@ struct AsyncGrpcServerTransport::State final {
 
   const std::shared_ptr<engine::AsyncDispatcher> dispatcher;
   const RequiredExtensionsValidator extensions;
+  const bool batch_get_task_dispatch;
   std::stop_source shutdown;
 };
 

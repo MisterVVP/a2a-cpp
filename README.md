@@ -5,7 +5,7 @@
 [![Documentation](https://img.shields.io/github/actions/workflow/status/MisterVVP/a2a-cpp/docs.yml?branch=main&label=docs)](https://github.com/MisterVVP/a2a-cpp/actions/workflows/docs.yml?query=branch%3Amain)
 [![License](https://img.shields.io/github/license/MisterVVP/a2a-cpp)](LICENSE)
 
-**a2a-cpp SDK v0.6.0** is a C++20 SDK for building Agent2Agent (A2A) clients and servers.
+**a2a-cpp SDK v0.6.1** is a C++20 SDK for building Agent2Agent (A2A) clients and servers.
 It implements **A2A protocol 1.0 (v1.0.1 specification)**. See the
 [conformance scope](https://mistervvp.github.io/a2a-cpp/compatibility/conformance.html)
 for measured coverage and release-gate limitations.
@@ -45,10 +45,10 @@ See the platform-specific [installation guide](https://mistervvp.github.io/a2a-c
 ## Quick start
 
 On Debian, Ubuntu, or Windows Git Bash, clone the published tag. Use
-`release/v0.6.0` as the branch when validating the candidate before publication.
+`release/v0.6.1` as the branch when validating the candidate before publication.
 
 ```bash
-git clone --branch v0.6.0 https://github.com/MisterVVP/a2a-cpp.git
+git clone --branch v0.6.1 https://github.com/MisterVVP/a2a-cpp.git
 cd a2a-cpp
 ./scripts/install_build_deps.sh
 # On Debian or Ubuntu
@@ -72,7 +72,7 @@ set(A2A_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(
   a2a_cpp
   GIT_REPOSITORY https://github.com/MisterVVP/a2a-cpp.git
-  GIT_TAG v0.6.0
+  GIT_TAG v0.6.1
 )
 FetchContent_MakeAvailable(a2a_cpp)
 
@@ -80,7 +80,7 @@ target_link_libraries(my_agent PRIVATE a2a::client a2a::server a2a::core)
 ```
 
 For candidate validation before publication, pin `GIT_TAG` to a reviewed commit
-on `release/v0.6.0`. See the complete
+on `release/v0.6.1`. See the complete
 [`FetchContent` consumer](examples/fetch_content_consumer/).
 
 ## Use an installed CMake package
@@ -92,7 +92,7 @@ cmake --install build --config RelWithDebInfo --prefix /tmp/a2a-cpp-install
 ```
 
 ```cmake
-find_package(a2a_cpp 0.6.0 EXACT CONFIG REQUIRED)
+find_package(a2a_cpp 0.6.1 EXACT CONFIG REQUIRED)
 
 target_link_libraries(my_agent PRIVATE a2a::client a2a::server a2a::core)
 ```

@@ -1,6 +1,6 @@
 # ListTasks cursor pagination
 
-This contract targets v0.6.0 development. Released v0.5.2 retains numeric
+This contract applies starting with v0.6.0. Released v0.5.2 retains numeric
 continuation tokens and creation-order listing; see the [release notes](../releases.md).
 
 The SDK stores list tasks by storage last-update time, descending, then task ID

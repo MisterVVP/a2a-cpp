@@ -10,7 +10,7 @@ publication, set `A2A_CPP_GIT_TAG` to the reviewed candidate commit.
 
 ```bash
 cmake -S examples/fetch_content_consumer -B build-example \
-  -DA2A_EXAMPLE_APP=hello_agent -DA2A_CPP_GIT_TAG=v0.6.0
+  -DA2A_EXAMPLE_APP=hello_agent -DA2A_CPP_GIT_TAG=v0.6.1
 cmake --build build-example --parallel
 ./build-example/a2a_example
 ```
@@ -57,7 +57,7 @@ gRPC service object setup and unary operation path.
 ## async-grpc-server
 
 Read-only GetTask application registered through the native gRPC callback service.
-Use an Asio-enabled v0.6.0 SDK and select `-DA2A_EXAMPLE_APP=async_grpc_server`.
+Use an Asio-enabled v0.6.1 SDK and select `-DA2A_EXAMPLE_APP=async_grpc_server`.
 `--smoke` starts a real server,
 performs unary and finite-stream requests and shuts it down. Without `--smoke`, press Enter to stop.
 The example requires an SDK built with `A2A_ENABLE_ASIO=ON` and links
@@ -76,10 +76,10 @@ Server-side auth metadata handling and policy shape.
 
 [Source](https://github.com/MisterVVP/a2a-cpp/blob/main/examples/apps/auth_policy_server/main.cpp).
 
-## SDK v0.6.0 async navigation
+## SDK v0.6.1 async navigation
 
-Use [async consumer setup](../build/consumers.md#async-consumers-sdk-v060) for
-the v0.6.0 examples.
+Use [async consumer setup](../build/consumers.md#async-consumers) for
+the v0.6.1 examples.
 
 | App | Target / build choice | Guide |
 |---|---|---|

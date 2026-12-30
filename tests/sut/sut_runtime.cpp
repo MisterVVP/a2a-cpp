@@ -306,7 +306,9 @@ int RunAsync(SutAgent& agent, const SutServerConfig& config, const SutRuntimeOpt
   execution.task_store = agent.task_store();
   return WithDispatcher(std::make_shared<SutCoroutineExecutor>(agent, options.get_task_delay), std::move(execution),
                         options, [&](const auto& dispatcher) {
-                          server::ServerBindings bindings(dispatcher, agent.agent_card(), BindingOptions());
+                          auto bindings_options = BindingOptions();
+                          bindings_options.grpc.batch_get_task_dispatch = options.batch_get_task_dispatch;
+                          server::ServerBindings bindings(dispatcher, agent.agent_card(), std::move(bindings_options));
                           EventSutServer http(dispatcher, agent.agent_card(), config.listener, options);
                           return Serve(&agent, config, options, bindings, http);
                         });

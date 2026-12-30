@@ -17,10 +17,15 @@ namespace a2a::server::http_runtime {
 using NativeLane = std::pair<boost::asio::any_io_executor, std::optional<std::size_t>>;
 using SelectNativeLane = std::function<NativeLane()>;
 
+struct SocketWriteProbe final {
+  std::function<void(std::size_t total_bytes, std::size_t transferred_bytes)> progress;
+  int send_buffer_bytes = 0;
+};
+
 class EventHttpListener final {
  public:
   EventHttpListener(EventHttpServer::AsyncHandler handler, NativeHttpHandler native_handler,
-                    EventHttpServerOptions options, SelectNativeLane select_lane = {});
+                    EventHttpServerOptions options, SelectNativeLane select_lane = {}, SocketWriteProbe probe = {});
   ~EventHttpListener();
 
   [[nodiscard]] core::Result<void> Start();

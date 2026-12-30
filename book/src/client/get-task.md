@@ -16,7 +16,7 @@
 - `page_size`
 - `page_token`
 
-In v0.6.0 development, the response includes task values plus an opaque, versioned
+Since v0.6.0, the response includes task values plus an opaque, versioned
 `next_page_token`.
 Tasks are ordered by last storage update, newest first, with task ID as the
 tie-breaker. History/artifact changes also affect this order. Start with an empty

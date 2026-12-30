@@ -2,6 +2,30 @@
 
 This documentation is intended to stay version-aware without embedding a release number in every page title.
 
+## SDK v0.6.1
+
+SDK **v0.6.1** targets **A2A protocol 1.0 (v1.0.1 specification)**. It
+improves two async server paths introduced in v0.6.0.
+
+- On HTTP+JSON and JSON-RPC, the event-driven server can write the first pair
+  of eligible compact SSE events together while preserving `WriteBatch`
+  acknowledgements. An internal finite producer used by the evidence SUT
+  can also stage both events and the terminator for one bounded response
+  write. Other results fall back to the streaming path.
+  [HTTP/SSE measurements](performance/reports.md#v061-finite-http-streaming) ·
+  [#361](https://github.com/MisterVVP/a2a-cpp/issues/361)
+- Native coroutine gRPC servers using `AsyncRuntime` can enable bounded
+  per-worker batching for `GetTask` with
+  `GrpcServerTransportOptions::batch_get_task_dispatch`. It defaults to
+  `false`. Applications can measure the effect on their own workloads.
+  [Configuration](server/async-grpc.md#threading-and-shutdown) ·
+  [#360](https://github.com/MisterVVP/a2a-cpp/issues/360)
+
+The synchronous build and APIs remain the defaults. Rebuild downstream
+applications against the v0.6.1 headers and libraries because the public gRPC
+options struct gained a field. Use the [installation guide](getting-started/installation.md)
+or [CMake and vcpkg packages](build/packaging.md) to upgrade.
+
 ## SDK v0.6.0
 
 SDK **v0.6.0** targets **A2A protocol 1.0 (v1.0.1 specification)** and follows
@@ -33,19 +57,11 @@ See [consumer setup](build/consumers.md) and [listener limits](server/event-http
 The release also fixes a completion-timer stall after deadline expiry on some
 standard-library configurations.
 
-### Measured server trade-offs
+### Server resource trade-offs
 
-At 2,048 concurrent gRPC subscriptions, the December 13 release CI measured
-20 peak server threads with the coroutine server and 2,057 with the synchronous
-server. On a Ryzen 9 5900X with six physical cores per side, both modes averaged
-about 2,042 established gRPC subscriptions. First-event p99 fell from 5.17 ms
-to 0.86 ms and peak server threads fell from 2,068 to 31 with coroutines.
-
-At the same offered concurrency on that host, finite HTTP+JSON and JSON-RPC
-streams had lower completion p99 with coroutines and higher throughput with
-the synchronous server. The [performance report](performance/reports.md#v060-sync-and-async-server-measurements)
-gives the workload results, measurement limits, and benchmark-specific
-capacity settings.
+Coroutine servers suspend pending gRPC subscriptions on a bounded worker pool.
+Use [the scalability profile](performance/workloads.md#optional-server-scalability-profile)
+to compare thread use, throughput and tail latency for your workload.
 
 ### Migration and breaking changes
 

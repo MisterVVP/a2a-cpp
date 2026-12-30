@@ -11,8 +11,8 @@ cmake --build build-example --parallel
 ```
 
 Select another app with `-DA2A_EXAMPLE_APP=<name>`. The template defaults to
-`release/v0.6.0`. For reproducible builds, pin `A2A_CPP_GIT_TAG` to a release tag
-or reviewed commit:
+the same v0.6.1 source commit as the [vcpkg overlay](vcpkg.md). To select
+another release tag or reviewed commit, set `A2A_CPP_GIT_TAG`.
 
 ```bash
 cmake -S examples/fetch_content_consumer -B build-example \
@@ -22,8 +22,8 @@ cmake -S examples/fetch_content_consumer -B build-example \
 
 ## Installed package consumer
 
-Use this template after installing the SDK. It requires the exact v0.6.0
-package with `find_package(a2a_cpp 0.6.0 EXACT CONFIG REQUIRED)`.
+Use this template after installing the SDK. It requires the exact v0.6.1
+package with `find_package(a2a_cpp 0.6.1 EXACT CONFIG REQUIRED)`.
 
 ### With an existing install prefix
 
@@ -53,7 +53,7 @@ See [vcpkg features](vcpkg.md#enable-optional-features) for opt-in SDK packages.
 
 Run commands from the repository root unless the example explicitly changes directory.
 
-## Async consumers (SDK v0.6.0)
+## Async consumers
 
 Set `-DA2A_ENABLE_ASIO=ON` and supply Boost 1.92.0+ via `CMAKE_PREFIX_PATH`
 when configuring the SDK or FetchContent template. Select

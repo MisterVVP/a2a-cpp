@@ -88,6 +88,17 @@ application coroutines, and response finalization run on the caller's Asio runti
 Pending application I/O suspends without occupying an event-loop worker. gRPC owns its own
 callback/event-engine threads; the SDK does not create a worker for each RPC.
 
+For gRPC servers using `AsyncRuntime`, set
+`GrpcServerTransportOptions::batch_get_task_dispatch` to let GetTask requests
+share a bounded scheduler submission on each worker. This option defaults to
+false and applies to the coroutine gRPC transport. The read-only gRPC example
+enables it and configures six dispatcher workers. The benefit depends on how
+often GetTask can complete immediately. Use `AsyncRuntimeOptions::threads` to
+size the pool for your application, and use the
+[scalability profile](../performance/workloads.md#optional-server-scalability-profile)
+to compare throughput, tail latency, and thread use on your deployment host.
+Set `A2A_PERF_BATCH_GET_TASK=1` to enable the option in the performance SUT.
+
 Stop callbacks must still be short and non-throwing. Application code or a hook that blocks delays other work on the Asio pool. Synchronous security
 stores and card providers retain their existing contracts on those workers;
 this is not asynchronous database or outbound-client I/O.
@@ -162,29 +173,6 @@ asserting host-dependent latency thresholds.
 Each fixture uses one shared client completion queue with one polling thread.
 This client infrastructure stays constant across both services and supports older
 gRPC releases without relying on their client callback queue implementation.
-
-### Coroutine execution evidence
-
-Run the optimized evidence executable with the commands above to compare the
-current coroutine engine with synchronous execution on the same host. The
-controlled backend uses suspendable coroutine results; the same fixed Asio pool
-handles all async requests. Historical callback-engine timings do not describe
-this implementation. Portable acceptance checks cover successful completion and
-the configured worker bound; host-dependent latency is reported rather than used
-as a pass/fail threshold.
-
-A Linux working-tree run with GCC 15, gRPC 1.51.1, Boost 1.92.0 and
-RelWithDebInfo produced the following results with a 10 ms backend hold:
-
-| Requests | Service | Application threads | Process threads before → pending | Client p50 / p95 |
-| ---: | --- | ---: | --- | --- |
-| 32 | Synchronous | 32 | 11 → 42 | 14.24 / 14.61 ms |
-| 32 | Coroutine | 2 | 13 → 13 | 11.27 / 11.36 ms |
-| 128 | Synchronous | 128 | 11 → 138 | 31.57 / 34.31 ms |
-| 128 | Coroutine | 2 | 13 → 13 | 14.05 / 14.58 ms |
-
-These measurements demonstrate bounded application-worker use for this controlled
-pending workload; they do not establish general database or network throughput.
 
 ## TCK profiles
 

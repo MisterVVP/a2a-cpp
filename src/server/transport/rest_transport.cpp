@@ -89,12 +89,12 @@ const std::array<RestRoute, 11> kRoutes = {
               .operation = DispatcherOperation::kDeleteTaskPushNotificationConfig},
 };
 
-std::optional<std::string> ParseTaskIdFromPath(std::string_view path, bool for_cancel) {
+std::optional<std::string_view> ParseTaskIdFromPath(std::string_view path, bool for_cancel) {
   if (!path.starts_with(RestEndpointPaths::kTaskResourcePrefix)) {
     return std::nullopt;
   }
 
-  std::string suffix(path.substr(RestEndpointPaths::kTaskResourcePrefix.size()));
+  auto suffix = path.substr(RestEndpointPaths::kTaskResourcePrefix.size());
   if (suffix.empty()) {
     return std::nullopt;
   }
@@ -103,13 +103,13 @@ std::optional<std::string> ParseTaskIdFromPath(std::string_view path, bool for_c
     if (!suffix.ends_with(RestEndpointPaths::kTaskCancelSuffix)) {
       return std::nullopt;
     }
-    suffix = suffix.substr(0, suffix.size() - RestEndpointPaths::kTaskCancelSuffix.size());
+    suffix.remove_suffix(RestEndpointPaths::kTaskCancelSuffix.size());
   } else if (suffix.ends_with(RestEndpointPaths::kTaskCancelSuffix) ||
              suffix.ends_with(RestEndpointPaths::kTaskSubscribeSuffix)) {
     return std::nullopt;
   }
 
-  if (suffix.empty() || suffix.find('/') != std::string::npos) {
+  if (suffix.empty() || suffix.find('/') != std::string_view::npos) {
     return std::nullopt;
   }
 
@@ -299,7 +299,7 @@ int ToHttpStatus(const core::Error& error) {
 }
 
 core::Result<RestResponse> BuildJsonResponse(const google::protobuf::Message& message) {
-  const auto body = core::MessageToJson(message);
+  auto body = core::MessageToJson(message);
   if (!body.ok()) {
     return body.error();
   }
@@ -308,7 +308,7 @@ core::Result<RestResponse> BuildJsonResponse(const google::protobuf::Message& me
   response.http_status = core::http::kStatusOk;
   response.headers[std::string(core::http::kContentTypeHeaderName)] =
       std::string(core::http::kContentTypeApplicationA2aJson);
-  response.body = body.value();
+  response.body = std::move(body.value());
   return response;
 }
 
@@ -551,11 +551,11 @@ std::optional<DispatchRequest> BuildGetTaskDispatchRequest(const RestRequest& re
   }
 
   lf::a2a::v1::GetTaskRequest payload;
-  payload.set_id(*task_id);
+  payload.set_id(task_id->data(), task_id->size());
   if (!ApplyHistoryLengthQuery(request, payload)) {
     return std::nullopt;
   }
-  return DispatchRequest{.operation = DispatcherOperation::kGetTask, .payload = payload};
+  return DispatchRequest{.operation = DispatcherOperation::kGetTask, .payload = std::move(payload)};
 }
 
 std::optional<DispatchRequest> BuildCancelTaskDispatchRequest(const RestRequest& request) {
@@ -569,8 +569,8 @@ std::optional<DispatchRequest> BuildCancelTaskDispatchRequest(const RestRequest&
   }
 
   lf::a2a::v1::CancelTaskRequest payload;
-  payload.set_id(*task_id);
-  return DispatchRequest{.operation = DispatcherOperation::kCancelTask, .payload = payload};
+  payload.set_id(task_id->data(), task_id->size());
+  return DispatchRequest{.operation = DispatcherOperation::kCancelTask, .payload = std::move(payload)};
 }
 
 std::optional<DispatchRequest> BuildPushConfigDispatchRequest(const RestRequest& request) {
@@ -699,7 +699,7 @@ core::Result<RestResponse> RestTransport::SerializeDispatchResponse(DispatcherOp
       if (payload == nullptr) {
         return InternalResponsePayloadMismatch(core::protocol_error_messages::kResponsePayloadMismatchForListTasks);
       }
-      const auto body = SerializeListTasksResponse(*payload);
+      auto body = SerializeListTasksResponse(*payload);
       if (!body.ok()) {
         return body.error();
       }
@@ -707,7 +707,7 @@ core::Result<RestResponse> RestTransport::SerializeDispatchResponse(DispatcherOp
       rest_response.http_status = core::http::kStatusOk;
       rest_response.headers[std::string(core::http::kContentTypeHeaderName)] =
           std::string(core::http::kContentTypeApplicationA2aJson);
-      rest_response.body = body.value();
+      rest_response.body = std::move(body.value());
       return rest_response;
     }
   }

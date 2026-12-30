@@ -51,7 +51,7 @@ Use these when validating event streams, webhook configuration flows, or server-
 
 ## 5. Consume an installed SDK package
 
-After installing the v0.6.0 [CMake package](../build/cmake.md#install-as-a-cmake-package),
+After installing the v0.6.1 [CMake package](../build/cmake.md#install-as-a-cmake-package),
 build the same app source against that prefix:
 
 ```bash
@@ -86,7 +86,7 @@ Assistant smoke run and the Docker Compose flow for Customer Support Copilot.
 
 SDK v0.6.0 adds `async_unary_client` (no Asio requirement), `asio_executor`,
 `blocking_executor`, `async_grpc_server`, and `event_http_server`.
-Follow [async consumer setup](../build/consumers.md#async-consumers-sdk-v060)
+Follow [async consumer setup](../build/consumers.md#async-consumers)
 to build them from FetchContent or an installed package. Coroutine server
 examples require `A2A_ENABLE_ASIO=ON` and link `a2a::asio`; synchronous builds
 remain the default. PostgreSQL store I/O remains synchronous.

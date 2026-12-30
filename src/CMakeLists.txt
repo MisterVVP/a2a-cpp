@@ -230,6 +230,8 @@ if(A2A_ENABLE_ASIO)
     server/transport/event_http_listener.cpp
     server/transport/event_http_server.cpp
     server/engine/async_dispatcher.cpp
+    server/engine/async_dispatcher_state.cpp
+    server/engine/async_dispatcher_stream.cpp
     server/engine/async_task_subscription.cpp
     server/engine/async_push_notification_service.cpp
     server/transport/async_grpc_server_transport.cpp

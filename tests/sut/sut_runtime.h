@@ -70,6 +70,7 @@ struct SutRuntimeOptions final {
   bool seed_pipeline_task = false;
   bool report_topology = false;
   std::shared_ptr<server::ServerInterceptor> measurement_interceptor = nullptr;
+  bool batch_get_task_dispatch = false;
 };
 
 int RunSutRuntime(int argc, char** argv, const SutRuntimeOptions& options);

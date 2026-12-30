@@ -19,6 +19,7 @@ namespace a2a::server {
 
 struct GrpcServerTransportOptions final {
   std::vector<std::string> required_extensions = {};
+  bool batch_get_task_dispatch = false;
 };
 
 class GrpcServerTransport final : public lf::a2a::v1::A2AService::Service {

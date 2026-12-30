@@ -12,9 +12,14 @@
 #include <boost/asio/thread_pool.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <chrono>
+#include <cstdlib>
 #include <memory>
+#include <optional>
+#include <string_view>
 #include <utility>
+#include <vector>
 
+#include "../../src/server/engine/initial_stream_pair.h"
 #include "a2a/server/engine/async_task_subscription.h"
 #include "a2a/server/engine/blocking_executor_adapter.h"
 #include "a2a/server/tasks/in_memory_task_store.h"
@@ -23,7 +28,8 @@
 namespace a2a::tests::sut {
 // Ready in-memory work runs on the coroutine executor. Blocking stores retain
 // bounded adaptation; live subscriptions await the shared publication core.
-class SutCoroutineExecutor final : public server::engine::CoroutineAgentExecutor {
+class SutCoroutineExecutor final : public server::engine::CoroutineAgentExecutor,
+                                   public server::engine::ReadyFiniteStreamProducer {
  public:
   explicit SutCoroutineExecutor(SutAgent& agent, std::chrono::milliseconds get_task_delay = {})
       : agent_(agent),
@@ -34,18 +40,25 @@ class SutCoroutineExecutor final : public server::engine::CoroutineAgentExecutor
   boost::asio::awaitable<core::Result<void>> SendStreamingMessage(
       lf::a2a::v1::SendMessageRequest request, server::engine::RequestExecutionContext context,
       std::shared_ptr<server::engine::AsyncServerStreamSession> stream) override {
-    auto events =
-        co_await Backend<std::vector<lf::a2a::v1::StreamResponse>>([this, request = std::move(request), context] {
-          if (context.StopToken().stop_requested()) {
-            return core::Result<std::vector<lf::a2a::v1::StreamResponse>>(core::Error::Network(kFixtureCancelled));
-          }
-          return agent_.BuildStreamingEvents(request, context.Metadata());
-        });
+    auto events = co_await Backend<std::vector<lf::a2a::v1::StreamResponse>>(
+        [this, request = std::move(request), context] { return BuildEvents(request, context); });
     if (!events.ok()) {
       co_return events.error();
     }
     co_return co_await stream->WriteBatch(std::move(events.value()));
   }
+  std::optional<FiniteResult> TryProduceFiniteStream(const lf::a2a::v1::SendMessageRequest& request,
+                                                     const server::engine::RequestExecutionContext& context) override {
+    if (!in_memory_ || !ready_finite_) {
+      return {};
+    }
+    try {
+      return BuildEvents(request, context);
+    } catch (...) {
+      return FiniteResult(core::Error::Internal(kFixtureFailure));
+    }
+  }
+
   boost::asio::awaitable<core::Result<void>> SubscribeTask(
       lf::a2a::v1::GetTaskRequest request, server::engine::RequestExecutionContext context,
       std::shared_ptr<server::engine::AsyncServerStreamSession> stream) override {
@@ -103,6 +116,21 @@ class SutCoroutineExecutor final : public server::engine::CoroutineAgentExecutor
   }
 
  private:
+  FiniteResult BuildEvents(const lf::a2a::v1::SendMessageRequest& request,
+                           const server::engine::RequestExecutionContext& context) {
+    if (context.StopToken().stop_requested()) {
+      return core::Error::Network(kFixtureCancelled);
+    }
+    return agent_.BuildStreamingEvents(request, context.Metadata());
+  }
+
+  static bool ReadyFiniteEnabled() {
+    const auto* enabled = std::getenv(kReadyFiniteEnvironment);
+    const auto* delayed = std::getenv(kDelayedEnvironment);
+    return enabled != nullptr && enabled == std::string_view(kEnabled) &&
+           (delayed == nullptr || delayed != std::string_view(kEnabled));
+  }
+
   boost::asio::awaitable<core::Result<lf::a2a::v1::Task>> InvokeGetTask(
       lf::a2a::v1::GetTaskRequest request, server::engine::RequestExecutionContext context) {
     return Invoke(std::move(request), std::move(context), &server::AgentExecutor::GetTask,
@@ -164,12 +192,16 @@ class SutCoroutineExecutor final : public server::engine::CoroutineAgentExecutor
     co_return co_await boost::asio::async_initiate<decltype(boost::asio::use_awaitable), void(core::Result<T>)>(
         std::move(initiate), boost::asio::use_awaitable);
   }
+  static constexpr auto kReadyFiniteEnvironment = "A2A_EVIDENCE_READY_FINITE_SSE";
+  static constexpr auto kDelayedEnvironment = "A2A_EVIDENCE_DELAYED_SSE";
+  static constexpr auto kEnabled = "1";
   static constexpr auto kFixtureCancelled = "Async streaming fixture cancelled before startup";
   static constexpr auto kFixtureFailure = "Async streaming fixture startup failed";
   static constexpr std::size_t kBackendWorkers = 2;
   SutAgent& agent_;
   const std::shared_ptr<server::AgentExecutor> executor_;
   const bool in_memory_;
+  const bool ready_finite_ = ReadyFiniteEnabled();
   const std::chrono::milliseconds get_task_delay_;
   server::engine::BlockingExecutorAdapter unary_;
   boost::asio::thread_pool backend_{kBackendWorkers};
