@@ -39,6 +39,30 @@ def load_runner_module():
 
 
 class PerformanceRunnerTest(unittest.TestCase):
+    def test_postgres_write_reports_single_scenario_driver_resources(self):
+        runner = load_runner_module()
+        with mock.patch.dict(os.environ, {}, clear=True):
+            config = runner.parse_args(["--profile", "postgres-write"])
+        result = self.make_result("postgres", 4, "in_process", "grpc", 16, 10, 2)
+
+        def run_command(*args, resources, **kwargs):
+            resources.update(client_cpu_seconds=2.5, client_peak_threads=17, resource_window_seconds=3.0)
+            return [result]
+
+        with mock.patch.object(runner, "ensure_driver", return_value=Path("driver")), \
+             mock.patch.object(runner, "run_command_json", side_effect=run_command):
+            rows = runner.run_driver(config, "grpc", "postgres", 16, 4, ("PushConfig_Create",))
+        self.assertEqual(2.5, rows[0]["driver_cpu_seconds"])
+        self.assertEqual(17, rows[0]["driver_peak_threads"])
+        self.assertEqual(3.0, rows[0]["driver_resource_window_seconds"])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "results.csv"
+            runner.write_csv(rows, path)
+            with path.open(newline="") as report:
+                row = next(csv.DictReader(report))
+        self.assertEqual("2.5", row["driver_cpu_seconds"])
+        self.assertEqual("", row["driver_peak_rss_kib"])
+
     def test_ci_profile_combines_workloads_and_scalability_levels_in_one_report(self):
         runner = load_runner_module()
         legacy = self.make_result("inmemory", None, "wire_grpc", "grpc", 1, 10, 2)

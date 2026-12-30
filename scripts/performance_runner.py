@@ -174,6 +174,8 @@ ASYNC_CLIENT_SCENARIOS = (
 )
 RESOURCE_FIELDS = tuple(f"{side}_{metric}" for side in ("server", "client")
                         for metric in ("cpu_seconds", "peak_threads", "peak_rss_kib"))
+POSTGRES_DRIVER_RESOURCE_FIELDS = ("driver_cpu_seconds", "driver_peak_threads", "driver_peak_rss_kib",
+                                   "driver_resource_window_seconds")
 IN_PROCESS_SCENARIOS = tuple(scenario for scenario in SCENARIOS if scenario not in WIRE_ONLY_SCENARIOS)
 SUT_READY_TIMEOUT_SECONDS = 30.0
 SUT_GRACEFUL_SHUTDOWN_TIMEOUT_SECONDS = 10.0
@@ -833,10 +835,17 @@ def run_driver(config: RunnerConfig, transport: str, store_backend: str, concurr
     env["A2A_PERF_POSTGRES_POOL_SIZE"] = str(postgres_pool_size)
     if schema is not None:
         env["A2A_PERF_POSTGRES_SCHEMA"] = schema
+    resources = {} if config.profile == POSTGRES_WRITE_PROFILE else None
     payload = run_command_json(command, config.driver_timeout_seconds,
-                               f"performance driver for {transport}/{store_backend}/c{concurrency}", env=env)
+                               f"performance driver for {transport}/{store_backend}/c{concurrency}",
+                               env=env, resources=resources)
+    driver_resources = {
+        f"driver_{name.removeprefix('client_')}": value
+        for name, value in (resources or {}).items()
+    }
     for result in payload:
         result["postgres_pool_size"] = postgres_pool_size if store_backend == "postgres" else None
+        result.update(driver_resources)
     return payload
 
 
@@ -1285,6 +1294,8 @@ def write_csv(results: list[dict[str, object]], csv_path: Path) -> None:
                            f"{phase}_call_count", f"{phase}_calls_per_operation"))
     if any("scalability_status" in result for result in results):
         fieldnames.extend(SCALABILITY_ROW_FIELDS)
+    if any("driver_resource_window_seconds" in result for result in results):
+        fieldnames.extend(POSTGRES_DRIVER_RESOURCE_FIELDS)
     if any("workload" in result for result in results):
         fieldnames.insert(0, "workload")
     with csv_path.open("w", encoding="utf-8", newline="") as csv_file:
@@ -1294,8 +1305,10 @@ def write_csv(results: list[dict[str, object]], csv_path: Path) -> None:
             latency = result["latency_ms"]
             assert isinstance(latency, dict)
             row = {key: result.get(key, 0) for key in fieldnames}
-            row.update({key: result.get(key) for key in (*RESOURCE_FIELDS, "resource_window_seconds",
-                        "async_vs_sync_throughput_ratio", "client_execution_mode", "server_execution_mode", "executor_mode")})
+            row.update({key: result.get(key) for key in (*RESOURCE_FIELDS, *POSTGRES_DRIVER_RESOURCE_FIELDS,
+                        "resource_window_seconds",
+                        "async_vs_sync_throughput_ratio", "client_execution_mode", "server_execution_mode", "executor_mode")
+                        if key in row})
             first_event_latency = result.get("first_event_latency_ms", {})
             if not isinstance(first_event_latency, dict):
                 first_event_latency = {}
