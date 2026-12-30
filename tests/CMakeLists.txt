@@ -1003,6 +1003,19 @@ endif()
 
 gtest_discover_tests(store_conformance_test)
 
+if(UNIX AND A2A_ENABLE_ASIO AND A2A_ENABLE_POSTGRES_STORE)
+  add_executable(postgres_async_session_test
+    postgres_async/postgres_session.cpp
+    postgres_async/postgres_session_test.cpp
+  )
+  target_link_libraries(postgres_async_session_test
+    PRIVATE a2a::asio PostgreSQL::PostgreSQL GTest::gtest_main
+  )
+  gtest_discover_tests(postgres_async_session_test
+    PROPERTIES RESOURCE_LOCK postgres_async_session TIMEOUT 30
+  )
+endif()
+
 add_executable(a2a_performance_driver_test
   performance/a2a_performance_common.cpp
   performance/a2a_performance_driver_test.cpp

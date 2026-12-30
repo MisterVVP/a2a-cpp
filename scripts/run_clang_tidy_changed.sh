@@ -188,7 +188,11 @@ run_changed_profile() {
   echo "::group::clang-tidy changed ${profile_name}"
   echo "[run_clang_tidy_changed] Running changed-file ${profile_name} profile with ${config_file} on ${#target_files[@]} file(s):"
   printf '  %s\n' "${target_files[@]}"
-  if [[ "${CLANG_TIDY_JOBS:-1}" == 1 ]]; then
+  if [[ "${profile_name}" == postgres-session ]]; then
+    # Match the full profile's exception for Boost.Asio's resume_context_ diagnostic.
+    clang-tidy -p "${BUILD_DIR}" --config-file="${config_file}" \
+      --checks=-clang-analyzer-core.NullDereference "${target_files[@]}"
+  elif [[ "${CLANG_TIDY_JOBS:-1}" == 1 ]]; then
     clang-tidy -p "${BUILD_DIR}" --config-file="${config_file}" "${target_files[@]}"
   else
     printf '%s\0' "${target_files[@]}" |
@@ -202,8 +206,12 @@ run_changed_profile() {
 
 source_targets=()
 test_targets=()
+postgres_session_targets=()
 for file_path in "${compile_db_files[@]}"; do
   case "${file_path}" in
+    tests/postgres_async/postgres_session.cpp)
+      postgres_session_targets+=("${file_path}")
+      ;;
     tests/*|examples/*|benchmarks/*)
       test_targets+=("${file_path}")
       ;;
@@ -224,3 +232,4 @@ fi
 
 run_changed_profile source "${SOURCE_CONFIG_FILE}" "${source_targets[@]}"
 run_changed_profile tests "${TEST_CONFIG_FILE}" "${test_targets[@]}"
+run_changed_profile postgres-session "${TEST_CONFIG_FILE}" "${postgres_session_targets[@]}"
