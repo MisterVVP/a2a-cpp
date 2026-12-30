@@ -23,7 +23,7 @@ class ChangedClangTidyTest(unittest.TestCase):
         self.base = self.git("rev-parse", "HEAD").strip()
         fake_tidy = self.root / "clang-tidy"
         fake_tidy.write_text(
-            '#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$CLANG_TIDY_LOG"\n',
+            '#!/usr/bin/env bash\nprintf "%s\\n" "$@" >> "$CLANG_TIDY_LOG"\n',
             encoding="utf-8",
         )
         fake_tidy.chmod(0o755)
@@ -122,6 +122,37 @@ class ChangedClangTidyTest(unittest.TestCase):
 
         self.assertIn(self.source.name, result.stderr)
         self.assertIn("Falling back to full source clang-tidy profile", result.stderr)
+
+    def test_postgres_analyzer_exception_is_scoped_in_both_entrypoints(self) -> None:
+        prototype = Path("tests/postgres_async/postgres_session.cpp")
+        other_test = Path("tests/postgres_async/postgres_session_test.cpp")
+        (self.root / prototype.parent).mkdir(parents=True)
+        for path in (prototype, other_test):
+            (self.root / path).touch()
+        self.git("add", str(prototype), str(other_test))
+        self.git("commit", "--quiet", "-m", "Add prototype tests")
+        (self.root / ".clang-tidy.tests").touch()
+        (self.root / "compile_commands.json").write_text(
+            json.dumps([{"file": str(self.root / path)} for path in (prototype, other_test)]),
+            encoding="utf-8",
+        )
+
+        full_script = Path(sys.argv[1]).with_name("run_clang_tidy.sh")
+        invocations = (
+            [sys.argv[1], self.base, "."],
+            [str(full_script), "--profile", "tests", "."],
+        )
+        for invocation in invocations:
+            with self.subTest(script=invocation[0]):
+                self.log.unlink(missing_ok=True)
+                subprocess.run(
+                    ["bash", *invocation], cwd=self.root, env=self.env, check=True, capture_output=True
+                )
+                logged = self.log.read_text(encoding="utf-8").splitlines()
+                exception = "--checks=-clang-analyzer-core.NullDereference"
+                self.assertEqual(logged.count(exception), 1)
+                self.assertIn(str(other_test), logged[:logged.index(exception)])
+                self.assertEqual(logged[logged.index(exception) + 1:], [str(prototype)])
 
 
 if __name__ == "__main__":
