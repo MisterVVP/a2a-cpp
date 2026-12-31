@@ -1,0 +1,62 @@
+name: PostgreSQL async comparison
+
+on:
+  pull_request:
+    branches:
+      - dev/postgres-async-prototype
+      - 'release/**'
+    paths:
+      - '.github/workflows/postgres-async-comparison.yml'
+      - 'cmake/BoostVersion.cmake'
+      - 'cmake/InstallBoost.cmake'
+      - 'scripts/run_postgres_async_comparison.py'
+      - 'tests/postgres_async/**'
+
+permissions:
+  contents: read
+
+jobs:
+  comparison:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: a2a
+          POSTGRES_PASSWORD: a2a
+          POSTGRES_DB: a2a
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U a2a -d a2a"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      A2A_TEST_POSTGRES_DSN: postgresql://a2a:a2a@127.0.0.1:5432/a2a
+      PGOPTIONS: '-c track_io_timing=on'
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpq-dev ninja-build
+          cmake "-DA2A_BOOST_INSTALL_PREFIX=${RUNNER_TEMP}/a2a-boost" -P cmake/InstallBoost.cmake
+      - name: Build comparison
+        run: |
+          cmake -S tests/postgres_async -B build-comparison -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=${RUNNER_TEMP}/a2a-boost"
+          cmake --build build-comparison --parallel 2
+      - name: Verify workload results and cancellation
+        run: ctest --test-dir build-comparison --output-on-failure
+      - name: Measure paired workloads
+        run: |
+          python3 scripts/run_postgres_async_comparison.py \
+            --binary build-comparison/postgres_async_comparison --out postgres-comparison
+          cat postgres-comparison/summary.md >> "${GITHUB_STEP_SUMMARY}"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: postgres-async-comparison
+          path: postgres-comparison/
