@@ -4,6 +4,11 @@ See the [mdBook guide](https://mistervvp.github.io/a2a-cpp/performance/microbenc
 
 Documentation source: [book/src/performance/microbenchmarks.md](../book/src/performance/microbenchmarks.md).
 
+### PostgreSQL non-blocking I/O
+
+The comparison includes the paired benchmark, local reproduction commands and
+the recommendation for #266. [PostgreSQL comparison](postgres_async_comparison.md)
+
 ### Async unary dispatcher overhead
 
 When C++20 cancellation is available, `BM_Dispatcher_SyncImmediate` and

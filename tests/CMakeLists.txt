@@ -1014,6 +1014,7 @@ if(UNIX AND A2A_ENABLE_ASIO AND A2A_ENABLE_POSTGRES_STORE)
   gtest_discover_tests(postgres_async_session_test
     PROPERTIES RESOURCE_LOCK postgres_async_session TIMEOUT 30
   )
+  add_subdirectory(postgres_async)
 endif()
 
 add_executable(a2a_performance_driver_test
